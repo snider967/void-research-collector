@@ -1,0 +1,36 @@
+name: Foundation macOS ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: foundation-macos
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event.repository.private && github.ref_name == github.event.repository.default_branch && vars.FOUNDATION_ZERO_OVERAGE_VERIFIED == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Test and package the synthetic proof
+        run: bash packaging/macos/build-foundation.sh
+      - name: Retain the private proof archive and checksum
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: foundation-macos-arm64-${{ github.sha }}
+          path: |
+            dist/Research-Collector-Foundation-0.1.0-arm64.zip
+            dist/Research-Collector-Foundation-0.1.0-arm64.zip.sha256
+          if-no-files-found: error
+          retention-days: 3
