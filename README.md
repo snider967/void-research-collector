@@ -8,7 +8,7 @@ Research Collector is a local research application in development. Its intended 
 |---|---|
 | Local proof | Starts a loopback-only browser interface, reads the synthetic record from SQLite, and provides a Quit button. |
 | Publisher collection | Disabled. Route-specific permissions and coverage still need validation. |
-| macOS ARM64 | A manual build workflow is available. Native packaging and independent installation on the target M4 Mac are pending. |
+| macOS ARM64 | The first native VM build passed all eight tests and produced a signed ARM64 bundle. Independent installation, launch, and quit on the target M4 Mac are pending. |
 
 ## Develop and test on Linux
 
@@ -31,6 +31,8 @@ The launcher opens your browser and stores the proof database in a separate user
 The [Foundation macOS ARM64 workflow](.github/workflows/foundation-macos.yml) runs on GitHub's hosted Apple Silicon VM. It runs the strict test suite, builds the app archive, checks ARM64 architecture and signing, and uploads the ZIP and its SHA-256 checksum as a private workflow artifact.
 
 The workflow runs manually from the default branch. Before setting `FOUNDATION_ZERO_OVERAGE_VERIFIED` to `true` and dispatching a build, verify the remaining included allowance and zero-overage protections for Actions compute and artifact storage. Recheck both before each run. A successful VM build still needs an installation, launch, and quit check on the target Mac.
+
+The [first successful build](https://github.com/snider967/void-research-collector/actions/runs/45432109179) includes a private artifact with the app ZIP and its SHA-256 checksum. Workflow artifacts expire after three days.
 
 ## Cost policy
 
