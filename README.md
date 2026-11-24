@@ -28,6 +28,10 @@ The launcher opens your browser and stores the proof database in a separate user
 
 The strict Linux suite passed all nine tests, including live localhost HTTP, on November 24, 2026.
 
+## Common Crawl feasibility tools
+
+[The range planner](tools/plan_cdxj_ranges.py) reads a local ZipNum summary and selects the compressed CDXJ index blocks for one URL key. [The capture checker](tools/check_cdxj_capture.py) checks downloaded blocks for one literal URL and reports capture timestamps and HTTP status. Both are offline developer tools. Run either with `python3.12 PATH_TO_TOOL --help`. The static pilot has synthetic verification and still needs a real index block. A block-scoped result cannot establish publisher coverage.
+
 ## Build the macOS proof
 
 The [Foundation macOS ARM64 workflow](.github/workflows/foundation-macos.yml) runs on GitHub's hosted Apple Silicon VM. It runs the strict test suite, builds the app archive, checks ARM64 architecture and signing, and uploads the ZIP and its SHA-256 checksum as a private workflow artifact.
