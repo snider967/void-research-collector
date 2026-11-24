@@ -12,15 +12,22 @@ build_dir="$(mktemp -d)"
 trap 'rm -rf -- "$build_dir"' EXIT
 python3.12 -m venv "$build_dir/venv"
 python="$build_dir/venv/bin/python"
-"$python" -m pip install --only-binary=:all: --require-hashes -r packaging/macos/requirements-build.lock
-"$python" -m pip check
-RC_REQUIRE_LOOPBACK=1 PYTHONPATH=src "$python" -m unittest discover -s tests -v
-
 python_license="$("$python" -c 'from pathlib import Path; import sysconfig; print(Path(sysconfig.get_path("stdlib")) / "LICENSE.txt")')"
 if [[ ! -r "$python_license" ]]; then
   printf 'CPython license missing at %s\n' "$python_license" >&2
   exit 1
 fi
+
+openssl_version="$("$python" -c 'import ssl; print(".".join(map(str, ssl.OPENSSL_VERSION_INFO[:3])))')"
+openssl_license="packaging/macos/licenses/OpenSSL-${openssl_version}-LICENSE.txt"
+if [[ ! -r "$openssl_license" ]]; then
+  printf 'OpenSSL %s license missing at %s\n' "$openssl_version" "$openssl_license" >&2
+  exit 1
+fi
+
+"$python" -m pip install --only-binary=:all: --require-hashes -r packaging/macos/requirements-build.lock
+"$python" -m pip check
+RC_REQUIRE_LOOPBACK=1 PYTHONPATH=src "$python" -m unittest discover -s tests -v
 
 artifact_dir="$build_dir/artifact"
 app_name='Research Collector Foundation'
@@ -36,6 +43,7 @@ mkdir -p "$staging" dist
 /usr/bin/ditto "$app" "$staging/$app_name.app"
 cp THIRD_PARTY_NOTICES.md "$staging/"
 cp "$python_license" "$staging/CPython-LICENSE.txt"
+cp "$openssl_license" "$staging/"
 zip_name='Research-Collector-Foundation-0.1.0-arm64.zip'
 /usr/bin/ditto -c -k --sequesterRsrc "$staging" "$build_dir/$zip_name"
 mv "$build_dir/$zip_name" "dist/$zip_name"
