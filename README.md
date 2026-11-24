@@ -6,7 +6,7 @@ Research Collector is a local research application in development. Its intended 
 
 | Area | Status |
 |---|---|
-| Local proof | Starts a loopback-only browser interface, reads the synthetic record from SQLite, and provides a Quit button. |
+| Local proof | Starts a browser interface on numeric localhost without hostname resolution, reads the synthetic record from SQLite, and provides a Quit button. |
 | Publisher collection | Disabled. Route-specific permissions and coverage still need validation. |
 | macOS ARM64 | The first native VM build passed all eight tests and produced a signed ARM64 bundle. Independent installation, launch, and quit on the target M4 Mac are pending. |
 
