@@ -21,6 +21,7 @@ research-data/
 corpus/
 secrets/
 /docs/baseline/
+/test_build_*/
 *.docx
 *.xlsx
 *.csv
