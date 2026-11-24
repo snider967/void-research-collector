@@ -30,6 +30,10 @@ The launcher opens your browser and stores the proof database in a separate user
 
 The [Foundation macOS ARM64 workflow](.github/workflows/foundation-macos.yml) runs on GitHub's hosted Apple Silicon VM. It runs the strict test suite, builds the app archive, checks ARM64 architecture and signing, and uploads the ZIP and its SHA-256 checksum as a private workflow artifact.
 
-The workflow runs manually from the default branch. The repository owner must verify that the account has included Actions usage available and that overage is blocked before setting `FOUNDATION_ZERO_OVERAGE_VERIFIED` to `true` and dispatching the build. A successful VM build still needs an installation, launch, and quit check on the target Mac.
+The workflow runs manually from the default branch. Before setting `FOUNDATION_ZERO_OVERAGE_VERIFIED` to `true` and dispatching a build, verify the remaining included allowance and zero-overage protections for Actions compute and artifact storage. Recheck both before each run. A successful VM build still needs an installation, launch, and quit check on the target Mac.
+
+## Cost policy
+
+The project defaults to **$0 in charges** across development, hosting, packaging, distribution, and everyday use. Prefer local and free, open-source tooling and minimize use of metered services. Any exception requires explicit advance approval of what will be charged, the maximum amount and currency, and any recurring commitment.
 
 Research records, original client planning materials, and credentials stay outside this repository. See [third-party notices](THIRD_PARTY_NOTICES.md) for the current dependency inventory.
