@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from research_collector.database import connect, initialize, read_foundation
 from research_collector.launcher import launch
@@ -142,6 +142,17 @@ class FoundationTest(unittest.TestCase):
         open_browser.assert_called_once_with(url)
         self.assertFalse(self.database.exists())
 
+    def test_server_binds_numeric_loopback_without_hostname_resolution(self):
+        endpoint = Mock()
+        endpoint.getsockname.return_value = ("127.0.0.1", 39204)
+        with (
+            patch("socket.socket", return_value=endpoint),
+            patch("socket.getfqdn", side_effect=AssertionError("unexpected hostname lookup")),
+            FoundationServer(self.database) as server,
+        ):
+            endpoint.bind.assert_called_once_with(("127.0.0.1", 0))
+            self.assertEqual(server.server_name, "127.0.0.1")
+            self.assertEqual(server.origin, "http://127.0.0.1:39204")
 
     def test_live_loopback_when_available(self):
         from http.client import HTTPConnection

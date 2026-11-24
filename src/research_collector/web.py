@@ -7,6 +7,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from secrets import token_urlsafe
+from socketserver import TCPServer
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -27,6 +28,11 @@ class FoundationServer(HTTPServer):
         super().__init__(("127.0.0.1", 0), FoundationHandler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
+
+    def server_bind(self) -> None:
+        # The service binds to a numeric loopback address, so startup needs no hostname lookup.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     @property
     def launch_url(self) -> str:
