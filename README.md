@@ -26,6 +26,8 @@ PYTHONPATH=src python3.12 -m research_collector
 
 The launcher opens your browser and stores the proof database in a separate user data directory. Use **Quit Research Collector** in the browser to stop the local server.
 
+The strict Linux suite passed all nine tests, including live localhost HTTP, on November 24, 2026.
+
 ## Build the macOS proof
 
 The [Foundation macOS ARM64 workflow](.github/workflows/foundation-macos.yml) runs on GitHub's hosted Apple Silicon VM. It runs the strict test suite, builds the app archive, checks ARM64 architecture and signing, and uploads the ZIP and its SHA-256 checksum as a private workflow artifact.
