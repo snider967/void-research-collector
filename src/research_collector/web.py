@@ -1,0 +1,159 @@
+"""Local-only browser surface for the synthetic packaging proof."""
+
+from hmac import compare_digest
+from html import escape
+from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from secrets import token_urlsafe
+from threading import Thread
+from urllib.parse import urlsplit
+
+from .database import read_foundation
+
+
+def same_token(value: str, token: str) -> bool:
+    return value.isascii() and compare_digest(value, token)
+
+
+class FoundationServer(HTTPServer):
+    def __init__(self, database: Path) -> None:
+        self.database = database
+        self.startup_key = token_urlsafe(32)
+        self.session_key = token_urlsafe(32)
+        self.cookie_name = "rc_" + token_urlsafe(12)
+        self.csrf_key = token_urlsafe(32)
+        super().__init__(("127.0.0.1", 0), FoundationHandler)
+        self.host = f"127.0.0.1:{self.server_port}"
+        self.origin = f"http://{self.host}"
+
+    @property
+    def launch_url(self) -> str:
+        return f"{self.origin}/open?key={self.startup_key}"
+
+    def get_request(self):
+        socket, address = super().get_request()
+        socket.settimeout(3)
+        return socket, address
+
+
+class FoundationHandler(BaseHTTPRequestHandler):
+    server: FoundationServer
+
+    def log_message(self, format, *args) -> None:
+        # Request URLs can contain a local startup credential.
+        return
+
+    def respond(self, status: HTTPStatus, body: str = "", **headers: str) -> None:
+        payload = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'",
+        )
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        if payload:
+            self.wfile.write(payload)
+
+    def allowed_host(self) -> bool:
+        return self.headers.get_all("Host") == [self.server.host]
+
+    def authenticated(self) -> bool:
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        except CookieError:
+            return False
+        session = cookie.get(self.server.cookie_name)
+        return session is not None and same_token(session.value, self.server.session_key)
+
+    def do_GET(self) -> None:
+        if not self.allowed_host() or not self.path.startswith("/") or self.path.startswith("//"):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            path = urlsplit(self.path)
+        except ValueError:
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        if path.path == "/open":
+            if same_token(path.query, f"key={self.server.startup_key}"):
+                self.respond(
+                    HTTPStatus.SEE_OTHER,
+                    **{
+                        "Location": "/",
+                        "Set-Cookie": (
+                            f"{self.server.cookie_name}={self.server.session_key}; "
+                            "Path=/; HttpOnly; SameSite=Strict"
+                        ),
+                    },
+                )
+            else:
+                self.respond(HTTPStatus.FORBIDDEN)
+            return
+        if not self.authenticated():
+            self.respond(HTTPStatus.FORBIDDEN)
+            return
+        if path.path == "/" and not path.query:
+            self.respond(HTTPStatus.OK, self.home())
+        else:
+            self.respond(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:
+        if not self.allowed_host():
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        if self.path != "/quit":
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        if (
+            not self.authenticated()
+            or self.headers.get_all("Origin") != [self.server.origin]
+            or self.headers.get("Content-Type") != "application/x-www-form-urlencoded"
+        ):
+            self.respond(HTTPStatus.FORBIDDEN)
+            return
+        field = "csrf=" + self.server.csrf_key
+        if self.headers.get_all("Content-Length") != [str(len(field))] or "Transfer-Encoding" in self.headers:
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        if not compare_digest(self.rfile.read(len(field)), field.encode("ascii")):
+            self.respond(HTTPStatus.FORBIDDEN)
+            return
+        try:
+            self.respond(HTTPStatus.OK, "<!doctype html><html lang='en'><title>Research Collector closed</title>"
+                         "<p>Research Collector has shut down. You can close this tab.</p></html>")
+        finally:
+            Thread(target=self.server.shutdown, daemon=True).start()
+
+    def home(self) -> str:
+        outlets, (collection_id, headline) = read_foundation(self.server.database)
+        outlet_list = "".join(f"<li>{escape(outlet)}</li>" for outlet in outlets)
+        return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research Collector</title>
+<style>
+body {{ background:#f7f6f2;color:#253a32;font:1.05rem/1.6 system-ui,sans-serif;margin:0 }}
+main {{ max-width:42rem;margin:clamp(2rem,8vw,6rem) auto;padding:0 1.5rem }}
+section {{ border-block:1px solid #a3afa8;padding:1rem 0;margin:2rem 0 }}
+button {{ background:#35594c;color:white;font:inherit;padding:.55rem 1rem;border:0;border-radius:.3rem }}
+:focus-visible {{ outline:3px solid #253a32;outline-offset:4px }}
+</style></head><body><main>
+<h1>Research Collector</h1>
+<p>Foundation test · Synthetic data only</p>
+<p>The local database is ready. Publisher collection is disabled in this build.</p>
+<section aria-labelledby="sources"><h2 id="sources">Study sources</h2><ul>{outlet_list}</ul>
+<p><strong>Test record</strong> {escape(collection_id)} · {escape(headline)}</p></section>
+<form action="/quit" method="post"><input type="hidden" name="csrf" value="{self.server.csrf_key}">
+<button type="submit">Quit Research Collector</button></form>
+<p>Closing this tab leaves the app running.</p>
+</main></body></html>"""

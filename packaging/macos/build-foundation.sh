@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+  printf '%s\n' 'Run this build on a native Apple Silicon macOS host.' >&2
+  exit 1
+fi
+
+cd "$(dirname "$0")/../.."
+python3.12 -c 'import platform, sqlite3, sys; assert platform.machine() == "arm64"; print(sys.version, sqlite3.sqlite_version)'
+build_dir="$(mktemp -d)"
+trap 'rm -rf -- "$build_dir"' EXIT
+python3.12 -m venv "$build_dir/venv"
+python="$build_dir/venv/bin/python"
+"$python" -m pip install --only-binary=:all: --require-hashes -r packaging/macos/requirements-build.lock
+"$python" -m pip check
+RC_REQUIRE_LOOPBACK=1 PYTHONPATH=src "$python" -m unittest discover -s tests -v
+
+python_license="$("$python" -c 'from pathlib import Path; import sysconfig; print(Path(sysconfig.get_path("stdlib")) / "LICENSE.txt")')"
+if [[ ! -r "$python_license" ]]; then
+  printf 'CPython license missing at %s\n' "$python_license" >&2
+  exit 1
+fi
+
+artifact_dir="$build_dir/artifact"
+app_name='Research Collector Foundation'
+"$python" -m PyInstaller --noconfirm --windowed --onedir --target-architecture arm64 \
+  --name "$app_name" --osx-bundle-identifier org.researchcollector.foundation \
+  --paths src --specpath "$build_dir" --workpath "$build_dir/build" \
+  --distpath "$artifact_dir" src/research_collector/__main__.py
+app="$artifact_dir/$app_name.app"
+/usr/bin/lipo -archs "$app/Contents/MacOS/$app_name" | /usr/bin/grep -x arm64
+/usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+staging="$build_dir/staging"
+mkdir -p "$staging" dist
+/usr/bin/ditto "$app" "$staging/$app_name.app"
+cp THIRD_PARTY_NOTICES.md "$staging/"
+cp "$python_license" "$staging/CPython-LICENSE.txt"
+zip_name='Research-Collector-Foundation-0.1.0-arm64.zip'
+/usr/bin/ditto -c -k --sequesterRsrc "$staging" "$build_dir/$zip_name"
+mv "$build_dir/$zip_name" "dist/$zip_name"
+(cd dist && /usr/bin/shasum -a 256 "$zip_name" > "$zip_name.sha256")

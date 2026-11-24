@@ -1,0 +1,1 @@
+"""Research Collector foundation proof."""
