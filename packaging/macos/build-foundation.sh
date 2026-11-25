@@ -44,7 +44,8 @@ mkdir -p "$staging" dist
 cp THIRD_PARTY_NOTICES.md "$staging/"
 cp "$python_license" "$staging/CPython-LICENSE.txt"
 cp "$openssl_license" "$staging/"
-zip_name='Research-Collector-Foundation-0.1.0-arm64.zip'
+version="$("$python" -c 'import tomllib; from pathlib import Path; print(tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"])')"
+zip_name="Research-Collector-Foundation-${version}-arm64.zip"
 /usr/bin/ditto -c -k --sequesterRsrc "$staging" "$build_dir/$zip_name"
 mv "$build_dir/$zip_name" "dist/$zip_name"
 (cd dist && /usr/bin/shasum -a 256 "$zip_name" > "$zip_name.sha256")
