@@ -25,3 +25,4 @@ secrets/
 *.docx
 *.xlsx
 *.csv
+.aws/

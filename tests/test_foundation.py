@@ -11,9 +11,11 @@ from tempfile import TemporaryDirectory
 import threading
 from types import SimpleNamespace
 import unittest
+from urllib.parse import urlencode
 from unittest.mock import Mock, patch
 
-from research_collector.database import connect, initialize, read_foundation
+from research_collector.collection import current_rehearsal, process_page, start_rehearsal
+from research_collector.database import connect, initialize, install_foundation, read_foundation
 from research_collector.launcher import launch
 from research_collector.web import FoundationHandler, FoundationServer
 
@@ -42,7 +44,7 @@ class FoundationTest(unittest.TestCase):
         self.assertEqual(outlets, ["CBC News", "CTV News", "Global News"])
         self.assertEqual(article, ("DEMO-000001", "Synthetic sample article"))
         with closing(connect(self.database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(
@@ -132,6 +134,86 @@ class FoundationTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/quit", headers=headers, body=body)[0], HTTPStatus.OK)
         self.assertTrue(shutdown.wait(timeout=2))
 
+    def collection_post(self, action, run, page, **overrides):
+        body = urlencode({"csrf": "csrf-token", "action": action, "run": run, "page": page})
+        return self.request(
+            "POST", "/collection/demo",
+            headers={
+                "Cookie": "rc_test=session",
+                "Origin": self.server.origin,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Content-Length": str(len(body)),
+                **overrides,
+            },
+            body=body,
+        )
+
+    def test_collection_run_resumes_at_saved_checkpoint(self):
+        initialize(self.database)
+        self.assertEqual(self.collection_post("start", 0, 0)[0], HTTPStatus.SEE_OTHER)
+        self.collection_post("start", 0, 0)
+        run_id = current_rehearsal(self.database).run_id
+        self.collection_post("next", run_id, 0)
+        self.collection_post("next", run_id, 0)
+        self.collection_post("pause", run_id, 1)
+        initialize(self.database)
+        self.collection_post("next", run_id, 1)
+        self.assertEqual(current_rehearsal(self.database).state, "paused")
+        self.assertEqual(current_rehearsal(self.database).checkpoint, 1)
+        self.collection_post("resume", run_id, 1)
+        self.collection_post("next", run_id, 1)
+        run = current_rehearsal(self.database)
+        self.assertEqual((run.state, run.checkpoint, run.candidates, run.observations), ("complete", 2, 3, 4))
+        self.collection_post("start", 0, 0)
+        self.assertEqual(current_rehearsal(self.database), run)
+        _, response = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        self.assertIn("Test run complete", response)
+        self.assertIn("Pages processed 2 · Candidate URLs 3 · Discovery records 4", response)
+
+    def test_collection_mutation_requires_local_session_and_origin(self):
+        initialize(self.database)
+        for headers in ({"Cookie": "rc_test=wrong"}, {"Origin": "http://example.invalid"}):
+            self.assertEqual(self.collection_post("start", 0, 0, **headers)[0], HTTPStatus.FORBIDDEN)
+        self.assertEqual(self.collection_post("start", 0, 0, **{"Content-Length": "1000"})[0], HTTPStatus.BAD_REQUEST)
+        self.assertIsNone(current_rehearsal(self.database))
+
+    def test_collection_can_cancel_paused_run_without_losing_results(self):
+        initialize(self.database)
+        self.collection_post("start", 0, 0)
+        run = current_rehearsal(self.database)
+        self.collection_post("next", run.run_id, 0)
+        self.collection_post("pause", run.run_id, 1)
+        self.collection_post("cancel", run.run_id, 1)
+        run = current_rehearsal(self.database)
+        self.assertEqual((run.state, run.observations), ("cancelled", 2))
+
+    def test_page_insert_and_checkpoint_roll_back_together(self):
+        initialize(self.database)
+        start_rehearsal(self.database, 0)
+        run = current_rehearsal(self.database)
+        with closing(connect(self.database)) as connection, connection:
+            connection.execute("""CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON collection_jobs
+                BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            process_page(self.database, run.run_id, 0)
+        self.assertEqual(current_rehearsal(self.database), run)
+        with closing(connect(self.database)) as connection, connection:
+            connection.execute("DROP TRIGGER fail_checkpoint")
+        process_page(self.database, run.run_id, 0)
+        self.assertEqual(current_rehearsal(self.database).observations, 2)
+
+    def test_v1_upgrade_keeps_foundation_records(self):
+        with closing(connect(self.database)) as connection, connection:
+            install_foundation(connection)
+            connection.execute("PRAGMA user_version = 1")
+        original = read_foundation(self.database)
+        initialize(self.database)
+        self.assertEqual(read_foundation(self.database), original)
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertIsNone(current_rehearsal(self.database))
+
     def test_second_launcher_reopens_existing_instance(self):
         url = "http://127.0.0.1:39204/open?key=" + "A" * 43
         (self.directory / "local-endpoint").write_text(url, encoding="ascii")
@@ -178,6 +260,20 @@ class FoundationTest(unittest.TestCase):
                     response = client.getresponse()
                     self.assertEqual(response.status, HTTPStatus.OK)
                     self.assertIn(b"DEMO-000001", response.read())
+                    client.request(
+                        "POST",
+                        "/collection/demo",
+                        body=urlencode({"csrf": server.csrf_key, "action": "start", "run": 0, "page": 0}),
+                        headers={
+                            "Cookie": cookie,
+                            "Origin": server.origin,
+                            "Content-Type": "application/x-www-form-urlencoded",
+                        },
+                    )
+                    response = client.getresponse()
+                    self.assertEqual(response.status, HTTPStatus.SEE_OTHER)
+                    response.read()
+                    self.assertEqual(current_rehearsal(self.database).state, "queued")
                     client.request(
                         "POST",
                         "/quit",

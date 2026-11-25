@@ -30,7 +30,7 @@ jobs:
         with:
           name: foundation-macos-arm64-${{ github.sha }}
           path: |
-            dist/Research-Collector-Foundation-0.1.0-arm64.zip
-            dist/Research-Collector-Foundation-0.1.0-arm64.zip.sha256
+            dist/Research-Collector-Foundation-*-arm64.zip
+            dist/Research-Collector-Foundation-*-arm64.zip.sha256
           if-no-files-found: error
           retention-days: 3
