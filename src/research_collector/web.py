@@ -27,6 +27,11 @@ from .coverage import LIMITATION, STATUS_LABELS, coverage_matrix, route_status_c
 from .database import OPERATIONS, connect, read_foundation
 from .permissions import permission_summary
 
+OPERATION_LABELS = {
+    "discovery": "finding links", "retrieval": "downloading", "metadata_retention": "saving links",
+    "text_retention": "keeping text", "html_retention": "keeping web pages", "export": "export",
+    "backup": "backup",
+}
 PERMISSION_LABELS = {"permitted": "Permitted", "unknown": "Waiting for guidance", "denied": "Not permitted"}
 
 
@@ -308,7 +313,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
         message = f"<p role='status'><strong>{escape(notice)}</strong></p>" if notice else ""
         return f"""<section id="add-link" aria-labelledby="add-link-title">
 <h2 id="add-link-title">Add an article link</h2>
-<p>Links are saved only for sources whose permission guidance allows it. Saving a link does not download the article.</p>
+<p>Save a link you found yourself. Saving a link does not download the article.</p>
 {message}
 <form action="/articles/manual-url" method="post">
 <input type="hidden" name="csrf" value="{self.server.csrf_key}">
@@ -325,9 +330,13 @@ class FoundationHandler(BaseHTTPRequestHandler):
         rows = []
         for slug, name, key, description, network, states in summary:
             values = set(states.get(operation, "unknown") for operation in OPERATIONS)
-            permission = PERMISSION_LABELS["permitted"] if values == {"permitted"} else (
-                PERMISSION_LABELS["denied"] if "denied" in values else PERMISSION_LABELS["unknown"]
-            )
+            allowed = [OPERATION_LABELS[op] for op in OPERATIONS if states.get(op) == "permitted"]
+            if values == {"permitted"}:
+                permission = PERMISSION_LABELS["permitted"]
+            elif allowed:
+                permission = f"Permitted for {', '.join(allowed)}. Other uses waiting for guidance"
+            else:
+                permission = PERMISSION_LABELS["denied"] if "denied" in values else PERMISSION_LABELS["unknown"]
             months = coverage.get((slug, key))
             progress = (
                 "; ".join(f"{STATUS_LABELS[status]}: {count} months" for status, count in sorted(months.items()))
