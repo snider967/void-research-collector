@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from unittest.mock import Mock, patch
 
 from research_collector.collection import current_rehearsal, process_page, start_rehearsal
-from research_collector.database import connect, initialize, install_foundation, read_foundation
+from research_collector.database import SCHEMA_VERSION, connect, initialize, install_foundation, read_foundation
 from research_collector.launcher import launch
 from research_collector.web import FoundationHandler, FoundationServer
 
@@ -44,7 +44,7 @@ class FoundationTest(unittest.TestCase):
         self.assertEqual(outlets, ["CBC News", "CTV News", "Global News"])
         self.assertEqual(article, ("DEMO-000001", "Synthetic sample article"))
         with closing(connect(self.database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(
@@ -272,7 +272,7 @@ class FoundationTest(unittest.TestCase):
         initialize(self.database)
         self.assertEqual(read_foundation(self.database), (outlets, article))
         with closing(connect(self.database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertIsNone(current_rehearsal(self.database))
 

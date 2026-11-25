@@ -1,6 +1,6 @@
 # Research Collector
 
-Research Collector is a local research application in development. Its intended workflow covers article discovery, screening, and reporting. The current development build is **v0.2.0.dev0** (database schema 4). It adds an offline collection rehearsal and the collection model behind it: durable retrying jobs, route-specific permissions enforced where operations run, article identity, retrieval states, queued retrieval jobs, manual link entry and coverage reporting. It also checks an independently compiled reference list, which is used to measure how many known articles discovery finds. All of it uses synthetic records. Retrieval jobs and the reference list have no browser controls yet.
+Research Collector is a local research application in development. Its intended workflow covers article discovery, screening, and reporting. The current development build is **v0.2.0.dev0** (database schema 5). It adds an offline collection rehearsal and the collection model behind it: durable retrying jobs, route-specific permissions enforced where operations run, article identity, retrieval states, queued retrieval jobs, manual link entry and coverage reporting. It also checks an independently compiled reference list, which is used to measure how many known articles discovery finds. It also includes the first part of the research engine: versioned study criteria, keyword matching with evidence, language and date checks, word counts, duplicate detection and both human screening stages. Nothing is excluded automatically. All of it uses synthetic records. Retrieval jobs, the reference list and the research engine have no browser controls yet.
 
 ## Current status
 
@@ -26,7 +26,7 @@ PYTHONPATH=src python3.12 -m research_collector
 
 The launcher opens your browser and stores the proof database in a separate user data directory. In **Collection test**, start a run and process one page at a time. You can pause and reopen the app to verify the saved checkpoint. Use **Quit Research Collector** in the browser to stop the local server.
 
-On November 25, 2026, the 95-test suite passed in full on Linux, including the strict live localhost test. It also covers the Common Crawl tools in `tools/`. Hosts that deny localhost TCP skip that one test unless `RC_REQUIRE_LOOPBACK=1` is set. The browser forms were checked in a Chromium-based browser. Firefox is untested.
+On November 25, 2026, the 122-test suite passed in full on Linux, including the strict live localhost test. It also covers the Common Crawl tools in `tools/`. Hosts that deny localhost TCP skip that one test unless `RC_REQUIRE_LOOPBACK=1` is set. The browser forms were checked in a Chromium-based browser. Firefox is untested.
 
 A filled reference list is research data and stays out of this repository; `.csv` files are git-ignored. `research_collector.reference.template_csv()` returns the blank header row.
 

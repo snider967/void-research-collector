@@ -22,7 +22,7 @@ from research_collector.coverage import (
     ReferenceItem, coverage_matrix, job_status, reference_sensitivity, study_months,
 )
 from research_collector.database import (
-    SCHEMA_V2, connect, initialize, install_foundation, iso, upgrade_to_v3,
+    SCHEMA_V2, SCHEMA_VERSION, connect, initialize, install_foundation, iso, upgrade_to_v3,
 )
 from research_collector.jobs import (
     backoff_delay, change_state, create_job, load_job, recover_interrupted, run_step,
@@ -84,7 +84,7 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual((run.run_id, run.state, run.checkpoint, run.candidates, run.observations),
                              (1, "paused", 1, 2, 2))
             with closing(connect(database)) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
                 self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
                 self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             # The migrated paused job resumes with the new job model.
@@ -106,7 +106,7 @@ class MigrationTest(unittest.TestCase):
             initialize(database)
             self.assertEqual(add_manual_url(database, "ctv", "https://www.ctvnews.ca/a").status, "added")
             with closing(connect(database)) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
                 self.assertEqual(connection.execute(
                     "SELECT COUNT(*) FROM permission_events WHERE state = 'permitted' "
                     "AND evidence_ref LIKE '%manual-link-saving%'").fetchone()[0], 3)
