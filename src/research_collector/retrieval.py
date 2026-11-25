@@ -75,13 +75,13 @@ def next_article(connection: sqlite3.Connection, source_slug: str, after_id: int
 
 def run_retrieval_step(
     database: Path, job_id: int, adapter: RetrievalAdapter, now: datetime, *,
-    owner: str = "app", rng: random.Random | None = None,
+    owner: str = "app", rng: random.Random | None = None, expected_checkpoint: int | None = None,
 ) -> StepResult:
     """Retrieve at most one article for one retrieval job."""
     rng = rng or random.Random()
     claimed = claim(
         database, job_id, now, owner, kind="retrieval", operations=("retrieval", "text_retention"),
-        adapter_network=adapter.network,
+        adapter_network=adapter.network, expected_checkpoint=expected_checkpoint,
     )
     if isinstance(claimed, StepResult):
         return claimed
@@ -172,3 +172,45 @@ def _record_failure(connection, job, route, article_id, now, rng, error: Adapter
         return StepResult("article_failed", load_job(connection, job.id))
     finish(connection, job, "failed", stamp, error_class="internal", detail=error.detail)
     return StepResult("failed", load_job(connection, job.id))
+
+
+ARTICLE_STATE_LABELS = {
+    "discovered": "Waiting to download",
+    "metadata_available": "Waiting to download",
+    "retrieval_pending": "Waiting to download",
+    "text_available": "Text saved",
+    "text_incomplete": "Text saved but incomplete",
+    "retrieval_failed": "Could not be read, needs you to resolve",
+    "retrieval_blocked": "Blocked, permission needed",
+    "manual_resolution": "Resolved by you",
+}
+
+
+def retrieval_routes(connection: sqlite3.Connection) -> list[tuple[int, str, str, str, str]]:
+    """(route id, source slug, source name, route key, description) for every retrieval route."""
+    return connection.execute(
+        """SELECT route.id, route.source_slug, source.display_name, route.route_key, route.description
+           FROM routes AS route JOIN sources AS source ON source.slug = route.source_slug
+           WHERE route.kind = 'retrieval'
+           ORDER BY source.kind = 'synthetic', source.display_name"""
+    ).fetchall()
+
+
+def latest_job_id(connection: sqlite3.Connection, route_id: int) -> int | None:
+    row = connection.execute(
+        "SELECT MAX(id) FROM collection_jobs WHERE route_id = ?", (route_id,)
+    ).fetchone()
+    return row[0]
+
+
+def article_state_counts(connection: sqlite3.Connection, source_slug: str) -> dict[str, int]:
+    """Article counts for one source under the labels above. Nothing is left out."""
+    counts: dict[str, int] = {}
+    for state, count in connection.execute(
+        # The v0.1.0 demonstration record is not a collected article.
+        "SELECT retrieval_state, COUNT(*) FROM articles WHERE project_id = 1 AND source_slug = ? "
+        "AND origin != 'foundation_demo' GROUP BY retrieval_state", (source_slug,),
+    ):
+        label = ARTICLE_STATE_LABELS[state]
+        counts[label] = counts.get(label, 0) + count
+    return counts

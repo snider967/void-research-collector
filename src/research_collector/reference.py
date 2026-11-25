@@ -195,7 +195,7 @@ def _check(values, line, by_name, start, end, seen_ids, seen_urls):
     try:
         normalized = normalize_url(values["url"], outlet.hosts)
     except InvalidUrl as error:
-        return f"url: {error}"
+        return f"url: {error} Check that the outlet column matches the link."
 
     try:
         published = date.fromisoformat(values["publication_date"])
