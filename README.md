@@ -34,7 +34,7 @@ On November 25, 2026, the 70-test suite passed in full on Linux, including the s
 
 ## Build the macOS proof
 
-The [Foundation macOS ARM64 workflow](.github/workflows/foundation-macos.yml) runs on GitHub's hosted Apple Silicon VM. It runs the strict test suite, builds the app archive, checks ARM64 architecture and signing, and uploads the versioned ZIP and its SHA-256 checksum as a private workflow artifact. The v0.2.0 build has yet to run on native ARM64.
+The [Foundation macOS ARM64 workflow](.github/workflows/foundation-macos.yml) runs on GitHub's hosted Apple Silicon VM. It runs the strict test suite, builds the app archive, checks ARM64 architecture and signing, and uploads the versioned ZIP and its SHA-256 checksum as a private workflow artifact. The v0.2.0.dev0 build passed all 70 tests on native ARM64 on November 25, 2026, and awaits the target-Mac check.
 
 The workflow runs manually from the default branch. Before setting `FOUNDATION_ZERO_OVERAGE_VERIFIED` to `true` and dispatching a build, verify the remaining included allowance and zero-overage protections for Actions compute and artifact storage. Recheck both before each run. A successful VM build still needs an installation, launch, and quit check on the target Mac.
 
