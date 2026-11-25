@@ -44,7 +44,7 @@ class FoundationTest(unittest.TestCase):
         self.assertEqual(outlets, ["CBC News", "CTV News", "Global News"])
         self.assertEqual(article, ("DEMO-000001", "Synthetic sample article"))
         with closing(connect(self.database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(
@@ -220,18 +220,21 @@ class FoundationTest(unittest.TestCase):
             body=body,
         )
 
-    def test_manual_link_form_reports_blocked_and_saved_links(self):
+    def test_manual_link_form_saves_publisher_and_sample_links(self):
         initialize(self.database)
         self.server.notice = None
-        status, _ = self.manual_link_post("global", "https://globalnews.ca/news/1/story/")
+        status, _ = self.manual_link_post("global", "https://globalnews.ca/news/1/story/", "A story")
         self.assertEqual(status, HTTPStatus.SEE_OTHER)
         _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
-        self.assertIn("Saving links for Global News is waiting for permission guidance", page)
+        self.assertIn("Saved as ART-000001. Its text has not been retrieved.", page)
         self.manual_link_post("synthetic", "https://examples.invalid/story/é", "Café story")
         _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
-        self.assertIn("Saved as ART-000001", page)
+        self.assertIn("Saved as ART-000002", page)
         _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
-        self.assertNotIn("Saved as ART-000001", page)  # notices show once
+        self.assertNotIn("Saved as ART-000002", page)  # notices show once
+        self.manual_link_post("global", "https://example.invalid/not-global/")
+        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        self.assertIn("not on a website for the selected source", page)
 
     def test_manual_link_form_rejects_bad_requests(self):
         initialize(self.database)
@@ -254,6 +257,7 @@ class FoundationTest(unittest.TestCase):
         _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
         self.assertIn("Sources, permissions and coverage", page)
         self.assertIn("Waiting for guidance", page)
+        self.assertIn("Permitted for saving links. Other uses waiting for guidance", page)
         self.assertIn("Not run:", page)
         self.assertIn("does not show that every article", page)
         self.assertNotIn("Sample source", page.split("Study sources")[1].split("</section>")[0])
@@ -268,7 +272,7 @@ class FoundationTest(unittest.TestCase):
         initialize(self.database)
         self.assertEqual(read_foundation(self.database), (outlets, article))
         with closing(connect(self.database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertIsNone(current_rehearsal(self.database))
 

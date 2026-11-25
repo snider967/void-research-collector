@@ -22,7 +22,7 @@ from research_collector.coverage import (
     ReferenceItem, coverage_matrix, job_status, reference_sensitivity, study_months,
 )
 from research_collector.database import (
-    SCHEMA_V2, connect, initialize, install_foundation, iso,
+    SCHEMA_V2, connect, initialize, install_foundation, iso, upgrade_to_v3,
 )
 from research_collector.jobs import (
     backoff_delay, change_state, create_job, load_job, recover_interrupted, run_step,
@@ -84,12 +84,32 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual((run.run_id, run.state, run.checkpoint, run.candidates, run.observations),
                              (1, "paused", 1, 2, 2))
             with closing(connect(database)) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
                 self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
                 self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             # The migrated paused job resumes with the new job model.
             change_state(database, 1, "resume", T0)
             self.assertEqual(process_page(database, 1, 1), "complete")
+
+    def test_v3_database_upgrades_to_v4_with_link_decision_and_history(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "v3.sqlite3"
+            with closing(connect(database)) as connection:
+                connection.execute("PRAGMA foreign_keys = OFF")
+                with connection:
+                    install_foundation(connection)
+                    for statement in SCHEMA_V2:
+                        connection.execute(statement)
+                    upgrade_to_v3(connection)
+                    connection.execute("PRAGMA user_version = 3")
+            self.assertEqual(add_manual_url(database, "ctv", "https://www.ctvnews.ca/a").status, "blocked")
+            initialize(database)
+            self.assertEqual(add_manual_url(database, "ctv", "https://www.ctvnews.ca/a").status, "added")
+            with closing(connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM permission_events WHERE state = 'permitted' "
+                    "AND evidence_ref LIKE '%manual-link-saving%'").fetchone()[0], 3)
 
     def test_failed_v3_upgrade_leaves_v2_database_unchanged(self):
         with TemporaryDirectory() as directory:
@@ -109,12 +129,18 @@ class MigrationTest(unittest.TestCase):
 
 
 class PermissionTest(Base):
-    def test_every_publisher_route_is_unknown_and_unknown_is_not_permitted(self):
+    def test_only_hand_entered_link_saving_is_permitted_for_publishers(self):
+        with closing(connect(self.database)) as connection:
+            permitted = connection.execute(
+                """SELECT r.source_slug, r.route_key, p.operation, p.evidence_ref
+                   FROM route_permissions AS p JOIN routes AS r ON r.id = p.route_id
+                   JOIN sources AS s ON s.slug = r.source_slug
+                   WHERE s.kind = 'publisher' AND p.state <> 'unknown' ORDER BY 1"""
+            ).fetchall()
         self.assertEqual(
-            self.count("""SELECT COUNT(*) FROM route_permissions AS p JOIN routes AS r ON r.id = p.route_id
-                          JOIN sources AS s ON s.slug = r.source_slug
-                          WHERE s.kind = 'publisher' AND p.state <> 'unknown'"""),
-            0,
+            permitted,
+            [(slug, "manual-entry", "metadata_retention", "docs/decisions/2026-11-25-manual-link-saving.md")
+             for slug in ("cbc", "ctv", "global")],
         )
         with closing(connect(self.database)) as connection:
             route = find_route(connection, "global", "rss-feeds")
@@ -359,9 +385,23 @@ class IdentityAndImportTest(Base):
             with self.subTest(bad=bad), self.assertRaises(InvalidUrl):
                 normalize_url(bad, hosts)
 
-    def test_manual_url_for_publisher_is_blocked_and_saves_nothing(self):
+    def test_manual_url_for_publisher_is_saved_but_its_text_is_not(self):
+        result = add_manual_url(self.database, "global", "https://www.globalnews.ca/news/1/x/?utm_source=a")
+        self.assertEqual((result.status, result.collection_id), ("added", "ART-000001"))
+        self.assertEqual(
+            self.count("SELECT synthetic || origin || canonical_url FROM articles WHERE collection_id = 'ART-000001'"),
+            "0manual_urlhttps://globalnews.ca/news/1/x/",
+        )
+        text = import_manual_text(self.database, "ART-000001", "Article text", True)
+        self.assertEqual(text.status, "blocked")
+        self.assertEqual(self.count("SELECT COUNT(*) FROM article_versions"), 0)
+
+    def test_manual_url_is_blocked_when_link_saving_is_revoked(self):
+        with closing(connect(self.database)) as connection, connection:
+            record_permission(connection, self.route("cbc", "manual-entry"), "metadata_retention",
+                              "denied", "Test revocation", "test")
         before = self.count("SELECT COUNT(*) FROM articles")
-        result = add_manual_url(self.database, "global", "https://globalnews.ca/news/1/x/")
+        result = add_manual_url(self.database, "cbc", "https://www.cbc.ca/news/1")
         self.assertEqual(result.status, "blocked")
         self.assertIn("Nothing was saved", result.message)
         self.assertEqual(self.count("SELECT COUNT(*) FROM articles"), before)

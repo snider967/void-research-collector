@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -258,6 +258,11 @@ PENDING_BASIS = "Awaiting route-specific guidance from the UNB copyright librari
 PENDING_EVIDENCE = "docs/sources/UNB_COPYRIGHT_INQUIRY.md"
 SYNTHETIC_BASIS = "Project-made offline sample with no third-party content."
 SYNTHETIC_EVIDENCE = "docs/TECHNICAL_SPECIFICATION.md#offline-collection-implementation"
+LINK_DECISION_BASIS = (
+    "Client decision (Void, relayed by Vivian, 2026-11-25): the researcher may save links "
+    "they found and entered by hand. Covers link metadata only, not article text."
+)
+LINK_DECISION_EVIDENCE = "docs/decisions/2026-11-25-manual-link-saving.md"
 
 
 def utc_now() -> str:
@@ -289,14 +294,16 @@ def initialize(path: Path) -> None:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version == SCHEMA_VERSION:
                     return
-                if version not in (0, 1, 2):
+                if version not in (0, 1, 2, 3):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
                 if version == 0:
                     install_foundation(connection)
                 if version <= 1:
                     for statement in SCHEMA_V2:
                         connection.execute(statement)
-                upgrade_to_v3(connection)
+                if version <= 2:
+                    upgrade_to_v3(connection)
+                upgrade_to_v4(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -392,6 +399,28 @@ def upgrade_to_v3(connection: sqlite3.Connection) -> None:
     connection.execute("CREATE INDEX collection_jobs_run ON collection_jobs (run_id)")
     connection.execute("CREATE INDEX discovery_records_article ON discovery_records (article_id)")
     connection.execute("CREATE INDEX article_events_article ON article_events (article_id)")
+
+
+def upgrade_to_v4(connection: sqlite3.Connection) -> None:
+    """Record the client's decision that hand-entered publisher links may be saved."""
+    now = utc_now()
+    routes = [
+        row[0] for row in connection.execute(
+            """SELECT route.id FROM routes AS route JOIN sources AS source ON source.slug = route.source_slug
+               WHERE source.kind = 'publisher' AND route.route_key = 'manual-entry' AND route.network = 'none'"""
+        )
+    ]
+    for route_id in routes:
+        connection.execute(
+            """UPDATE route_permissions SET state = 'permitted', basis = ?, evidence_ref = ?, recorded_at = ?
+               WHERE route_id = ? AND operation = 'metadata_retention'""",
+            (LINK_DECISION_BASIS, LINK_DECISION_EVIDENCE, now, route_id),
+        )
+        connection.execute(
+            "INSERT INTO permission_events (route_id, operation, state, basis, evidence_ref, recorded_at) "
+            "VALUES (?, 'metadata_retention', 'permitted', ?, ?, ?)",
+            (route_id, LINK_DECISION_BASIS, LINK_DECISION_EVIDENCE, now),
+        )
 
 
 def _insert_route(connection: sqlite3.Connection, slug: str, route: tuple[str, str, str, str]) -> int:
