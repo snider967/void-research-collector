@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -294,7 +294,7 @@ def initialize(path: Path) -> None:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version == SCHEMA_VERSION:
                     return
-                if version not in (0, 1, 2, 3):
+                if version not in (0, 1, 2, 3, 4):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
                 if version == 0:
                     install_foundation(connection)
@@ -303,7 +303,9 @@ def initialize(path: Path) -> None:
                         connection.execute(statement)
                 if version <= 2:
                     upgrade_to_v3(connection)
-                upgrade_to_v4(connection)
+                if version <= 3:
+                    upgrade_to_v4(connection)
+                upgrade_to_v5(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -421,6 +423,171 @@ def upgrade_to_v4(connection: sqlite3.Connection) -> None:
             "VALUES (?, 'metadata_retention', 'permitted', ?, ?, ?)",
             (route_id, LINK_DECISION_BASIS, LINK_DECISION_EVIDENCE, now),
         )
+
+
+EXCLUSION_REASONS = (
+    "outside_date_range", "not_english", "keyword_criteria", "not_nb_focus", "duplicate", "video_only", "other",
+)
+SCREENING_STAGES = ("initial", "fulltext")
+SCREENING_ACTIONS = ("include", "exclude", "defer", "undo")
+ASSESSMENT_STATUSES = ("meets_criteria", "needs_review", "mismatch", "unresolved")
+
+
+def _append_only(table: str) -> tuple[str, str]:
+    return (
+        f"""CREATE TRIGGER {table}_append_only_update BEFORE UPDATE ON {table}
+            BEGIN SELECT RAISE(ABORT, '{table} rows are append-only'); END""",
+        f"""CREATE TRIGGER {table}_append_only_delete BEFORE DELETE ON {table}
+            BEGIN SELECT RAISE(ABORT, '{table} rows are append-only'); END""",
+    )
+
+
+SCHEMA_V5 = (
+    """CREATE TABLE config_versions (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        sequence INTEGER NOT NULL CHECK (sequence >= 1),
+        criteria_json TEXT NOT NULL,
+        criteria_sha256 TEXT NOT NULL CHECK (length(criteria_sha256) = 64),
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        created_at TEXT NOT NULL,
+        UNIQUE (project_id, sequence),
+        UNIQUE (project_id, criteria_sha256)
+    )""",
+    *_append_only("config_versions"),
+    """ALTER TABLE articles ADD COLUMN published_date TEXT
+        CHECK (published_date IS NULL OR published_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')""",
+    """ALTER TABLE articles ADD COLUMN published_date_source TEXT
+        CHECK (published_date_source IS NULL OR published_date_source IN ('researcher', 'extracted', 'hint'))""",
+    """CREATE TABLE version_word_counts (
+        version_id INTEGER NOT NULL REFERENCES article_versions(id),
+        algorithm TEXT NOT NULL,
+        word_count INTEGER NOT NULL CHECK (word_count >= 0),
+        PRIMARY KEY (version_id, algorithm)
+    )""",
+    *_append_only("version_word_counts"),
+    f"""CREATE TABLE assessments (
+        id INTEGER PRIMARY KEY,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        version_id INTEGER REFERENCES article_versions(id),
+        config_id INTEGER NOT NULL REFERENCES config_versions(id),
+        algorithms TEXT NOT NULL,
+        inputs_sha256 TEXT NOT NULL CHECK (length(inputs_sha256) = 64),
+        date_result TEXT NOT NULL CHECK (date_result IN ('in_period', 'out_of_period', 'unknown')),
+        language_result TEXT NOT NULL CHECK (language_result IN ('english', 'not_english', 'uncertain', 'no_text')),
+        content_result TEXT NOT NULL CHECK (content_result IN ('complete', 'incomplete', 'no_text')),
+        gender_result TEXT NOT NULL CHECK (gender_result IN ('met', 'review', 'not_met')),
+        education_result TEXT NOT NULL CHECK (education_result IN ('met', 'review', 'not_met')),
+        automated_status TEXT NOT NULL CHECK (automated_status IN {_in(ASSESSMENT_STATUSES)}),
+        reasons_json TEXT NOT NULL,
+        language_json TEXT NOT NULL,
+        geography_json TEXT NOT NULL,
+        word_count INTEGER CHECK (word_count IS NULL OR word_count >= 0),
+        evaluated_at TEXT NOT NULL,
+        UNIQUE (article_id, inputs_sha256)
+    )""",
+    *_append_only("assessments"),
+    """CREATE TABLE keyword_matches (
+        id INTEGER PRIMARY KEY,
+        assessment_id INTEGER NOT NULL REFERENCES assessments(id),
+        term_group TEXT NOT NULL,
+        source_entry TEXT NOT NULL,
+        term TEXT NOT NULL,
+        field TEXT NOT NULL CHECK (field IN ('headline', 'subtitle', 'body')),
+        start_offset INTEGER NOT NULL CHECK (start_offset >= 0),
+        end_offset INTEGER NOT NULL CHECK (end_offset > start_offset),
+        surface TEXT NOT NULL,
+        method TEXT NOT NULL CHECK (method IN ('exact', 'normalized', 'alias', 'fuzzy')),
+        status TEXT NOT NULL CHECK (status IN ('accepted', 'review')),
+        note TEXT
+    )""",
+    *_append_only("keyword_matches"),
+    """CREATE TABLE duplicate_candidates (
+        id INTEGER PRIMARY KEY,
+        article_a INTEGER NOT NULL REFERENCES articles(id),
+        article_b INTEGER NOT NULL REFERENCES articles(id),
+        method TEXT NOT NULL CHECK (method IN ('exact', 'near')),
+        score REAL NOT NULL,
+        evidence TEXT NOT NULL,
+        algorithm TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('proposed', 'confirmed', 'rejected')),
+        detected_at TEXT NOT NULL,
+        decided_at TEXT,
+        CHECK (article_a < article_b),
+        UNIQUE (article_a, article_b, method)
+    )""",
+    """CREATE TABLE duplicate_groups (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        status TEXT NOT NULL CHECK (status IN ('active', 'dissolved')),
+        representative_article_id INTEGER REFERENCES articles(id),
+        representative_basis TEXT CHECK (representative_basis IS NULL
+            OR representative_basis IN ('earliest_date', 'researcher')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE duplicate_members (
+        article_id INTEGER PRIMARY KEY REFERENCES articles(id),
+        group_id INTEGER NOT NULL REFERENCES duplicate_groups(id),
+        basis TEXT NOT NULL,
+        joined_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE duplicate_events (
+        id INTEGER PRIMARY KEY,
+        group_id INTEGER NOT NULL REFERENCES duplicate_groups(id),
+        article_id INTEGER REFERENCES articles(id),
+        event TEXT NOT NULL,
+        detail TEXT,
+        recorded_at TEXT NOT NULL
+    )""",
+    *_append_only("duplicate_events"),
+    f"""CREATE TABLE screening_events (
+        id INTEGER PRIMARY KEY,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        version_id INTEGER REFERENCES article_versions(id),
+        assessment_id INTEGER REFERENCES assessments(id),
+        stage TEXT NOT NULL CHECK (stage IN {_in(SCREENING_STAGES)}),
+        action TEXT NOT NULL CHECK (action IN {_in(SCREENING_ACTIONS)}),
+        reason_code TEXT CHECK (reason_code IS NULL OR reason_code IN {_in(EXCLUSION_REASONS)}),
+        detail TEXT,
+        prior_event_id INTEGER REFERENCES screening_events(id),
+        actor TEXT NOT NULL CHECK (actor = 'researcher'),
+        recorded_at TEXT NOT NULL,
+        CHECK ((action = 'exclude') = (reason_code IS NOT NULL)),
+        CHECK ((action = 'undo') = (prior_event_id IS NOT NULL)),
+        CHECK (reason_code IS NOT 'other' OR length(trim(coalesce(detail, ''))) > 0)
+    )""",
+    *_append_only("screening_events"),
+    """CREATE TABLE screening_notes (
+        id INTEGER PRIMARY KEY,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        note TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    )""",
+    *_append_only("screening_notes"),
+    """CREATE TABLE research_ids (
+        article_id INTEGER PRIMARY KEY REFERENCES articles(id),
+        research_id TEXT NOT NULL UNIQUE,
+        assigned_event_id INTEGER NOT NULL REFERENCES screening_events(id),
+        assigned_at TEXT NOT NULL
+    )""",
+    *_append_only("research_ids"),
+)
+
+
+def upgrade_to_v5(connection: sqlite3.Connection) -> None:
+    """Add the research engine tables and record criteria version 1 from the source lists."""
+    from .research.criteria import criteria_hash, criteria_json
+
+    for statement in SCHEMA_V5:
+        connection.execute(statement)
+    connection.execute(
+        "INSERT INTO config_versions (project_id, sequence, criteria_json, criteria_sha256, reason, created_at) "
+        "VALUES (1, 1, ?, ?, ?, ?)",
+        (criteria_json(), criteria_hash(),
+         "Initial criteria: the exact keyword lists and rules from the client's Data Collection Plan.", utc_now()),
+    )
+    connection.execute("INSERT INTO id_counters VALUES (1, 'NB', 1)")
 
 
 def _insert_route(connection: sqlite3.Connection, slug: str, route: tuple[str, str, str, str]) -> int:
