@@ -18,7 +18,9 @@ if [[ ! -r "$python_license" ]]; then
   exit 1
 fi
 
-openssl_version="$("$python" -c 'import ssl; print(".".join(map(str, ssl.OPENSSL_VERSION_INFO[:3])))')"
+# OpenSSL 3 encodes its patch release in the fourth field of OPENSSL_VERSION_INFO,
+# so 3.0.16 is (3, 0, 0, 16, 0). Older releases are not expected here.
+openssl_version="$("$python" -c 'import ssl; v = ssl.OPENSSL_VERSION_INFO; assert v[0] >= 3, ssl.OPENSSL_VERSION; print(f"{v[0]}.{v[1]}.{v[3]}")')"
 openssl_license="packaging/macos/licenses/OpenSSL-${openssl_version}-LICENSE.txt"
 if [[ ! -r "$openssl_license" ]]; then
   printf 'OpenSSL %s license missing at %s\n' "$openssl_version" "$openssl_license" >&2
