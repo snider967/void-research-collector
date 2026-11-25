@@ -111,14 +111,16 @@ def recover_interrupted(database: Path, now: datetime, *, all_running: bool = Fa
         ).rowcount
 
 
-def run_step(
-    database: Path, job_id: int, adapter: DiscoveryAdapter, now: datetime, *,
-    owner: str = "app", rng: random.Random | None = None, expected_checkpoint: int | None = None,
-) -> StepResult:
-    """Process at most one page of one job."""
-    rng = rng or random.Random()
-    stamp = iso(now)
+def claim(
+    database: Path, job_id: int, now: datetime, owner: str, *, kind: str, operations: tuple[str, ...],
+    adapter_network: str, expected_checkpoint: int | None = None,
+):
+    """Atomically check permission and lease a runnable job.
 
+    Returns (job, route, hosts) when the caller may do one unit of work, or a
+    StepResult explaining why not. Shared by discovery and retrieval jobs.
+    """
+    stamp = iso(now)
     with closing(connect(database)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         job = load_job(connection, job_id)
@@ -132,9 +134,13 @@ def run_step(
         if not runnable:
             return StepResult("not_runnable", job)
         route = route_by_id(connection, job.route_id)
+        if route.kind != kind:
+            finish(connection, job, "failed", stamp, error_class="internal",
+                    detail=f"This job's route is for {route.kind}, not {kind}.")
+            return StepResult("failed", load_job(connection, job_id))
         try:
-            require(connection, route, "discovery", "metadata_retention")
-            if adapter.network != "none" or route.network != "none":
+            require(connection, route, *operations)
+            if adapter_network != "none" or route.network != "none":
                 raise LookupError
         except (OperationNotPermitted, LookupError) as error:
             detail = (
@@ -142,7 +148,7 @@ def run_step(
                 if isinstance(error, OperationNotPermitted)
                 else "Network collection is not available in this build."
             )
-            _finish(connection, job, "restricted", stamp, error_class="permission_pending", detail=detail)
+            finish(connection, job, "restricted", stamp, error_class="permission_pending", detail=detail)
             return StepResult("restricted", load_job(connection, job_id))
         connection.execute(
             """UPDATE collection_jobs SET state = 'running', lease_owner = ?, lease_expires_at = ?,
@@ -150,6 +156,22 @@ def run_step(
             (owner, iso(now + LEASE), stamp, job_id),
         )
         hosts = allowed_hosts(connection, route.source_slug)
+    return job, route, hosts
+
+
+def run_step(
+    database: Path, job_id: int, adapter: DiscoveryAdapter, now: datetime, *,
+    owner: str = "app", rng: random.Random | None = None, expected_checkpoint: int | None = None,
+) -> StepResult:
+    """Process at most one page of one discovery job."""
+    rng = rng or random.Random()
+    claimed = claim(
+        database, job_id, now, owner, kind="discovery", operations=("discovery", "metadata_retention"),
+        adapter_network=adapter.network, expected_checkpoint=expected_checkpoint,
+    )
+    if isinstance(claimed, StepResult):
+        return claimed
+    job, route, hosts = claimed
 
     try:
         page = adapter.discover(job.checkpoint)
@@ -164,7 +186,7 @@ def run_step(
     try:
         return _save_page(database, job, route, owner, now, page, hosts)
     except sqlite3.Error:
-        _release(database, job_id, owner, now)
+        release(database, job_id, owner, now)
         raise
 
 
@@ -181,7 +203,7 @@ def _validate_page(page: DiscoveryPage, job: Job) -> None:
             raise AdapterError("invalid_data", "The route reached its page limit before finishing.")
 
 
-def _owned(connection: sqlite3.Connection, job: Job, owner: str) -> bool:
+def owned(connection: sqlite3.Connection, job: Job, owner: str) -> bool:
     return connection.execute(
         "SELECT 1 FROM collection_jobs WHERE id = ? AND state = 'running' AND lease_owner = ? AND checkpoint = ?",
         (job.id, owner, job.checkpoint),
@@ -192,7 +214,7 @@ def _save_page(database, job, route, owner, now, page, hosts) -> StepResult:
     stamp = iso(now)
     with closing(connect(database)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        if not _owned(connection, job, owner):
+        if not owned(connection, job, owner):
             # Paused or cancelled while the page was in flight. Nothing is
             # saved, so the same page is requested again after resuming.
             return StepResult("discarded", load_job(connection, job.id))
@@ -236,12 +258,12 @@ def _record_failure(database, job, owner, now, rng, error: AdapterError) -> Step
     stamp = iso(now)
     with closing(connect(database)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        if not _owned(connection, job, owner):
+        if not owned(connection, job, owner):
             return StepResult("discarded", load_job(connection, job.id))
         error_class = error.error_class
         if error_class in RESTRICTING:
             # 401, 403 or an access challenge stops the route. No retry, no bypass.
-            _finish(connection, job, "restricted", stamp, error_class=error_class, detail=error.detail)
+            finish(connection, job, "restricted", stamp, error_class=error_class, detail=error.detail)
             return StepResult("restricted", load_job(connection, job.id))
         if error_class in TRANSIENT:
             attempts = job.attempts + 1
@@ -256,18 +278,18 @@ def _record_failure(database, job, owner, now, rng, error: AdapterError) -> Step
                 return StepResult("retry_wait", load_job(connection, job.id))
             if error_class == "rate_limited":
                 # Recurring rate limits pause the route for the researcher to resume later.
-                _finish(connection, job, "paused", stamp, error_class=error_class,
+                finish(connection, job, "paused", stamp, error_class=error_class,
                         detail="The source kept asking to slow down. Collection is paused.", attempts=attempts)
                 return StepResult("paused", load_job(connection, job.id))
-            _finish(connection, job, "failed", stamp, error_class=error_class, detail=error.detail, attempts=attempts)
+            finish(connection, job, "failed", stamp, error_class=error_class, detail=error.detail, attempts=attempts)
             return StepResult("failed", load_job(connection, job.id))
         if error_class not in ("parser_failure", "invalid_data", "internal"):
             error_class = "internal"
-        _finish(connection, job, "failed", stamp, error_class=error_class, detail=error.detail)
+        finish(connection, job, "failed", stamp, error_class=error_class, detail=error.detail)
         return StepResult("failed", load_job(connection, job.id))
 
 
-def _finish(connection, job: Job, state: str, stamp: str, *, error_class=None, detail=None, attempts=None) -> None:
+def finish(connection, job: Job, state: str, stamp: str, *, error_class=None, detail=None, attempts=None) -> None:
     connection.execute(
         """UPDATE collection_jobs SET state = ?, attempts = ?, next_attempt_at = NULL, lease_owner = NULL,
                lease_expires_at = NULL, error_class = ?, error_detail = ?, updated_at = ? WHERE id = ?""",
@@ -275,7 +297,7 @@ def _finish(connection, job: Job, state: str, stamp: str, *, error_class=None, d
     )
 
 
-def _release(database: Path, job_id: int, owner: str, now: datetime) -> None:
+def release(database: Path, job_id: int, owner: str, now: datetime) -> None:
     try:
         with closing(connect(database)) as connection, connection:
             connection.execute(
