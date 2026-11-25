@@ -97,3 +97,24 @@ class SampleRetrieval:
         if url not in self.texts:
             raise AdapterError("parser_failure", "No sample text exists for this address.")
         return self.texts[url]
+
+
+# Offline text for the sample discovery links. The library story is left out
+# on purpose, so the retrieval screen shows how an article whose text cannot
+# be read stays in the collection for the researcher to resolve.
+SAMPLE_TEXTS = {
+    "https://examples.invalid/story/school-board": RetrievedText(
+        "Sample text. A school board met to discuss a policy for students.\n\n"
+        "This paragraph is made up for testing and is not from any publisher.",
+        True,
+    ),
+    "https://examples.invalid/story/classroom": RetrievedText(
+        "Sample text. A teacher described a classroom.\n\n"
+        "The rest of this made-up article is missing, so it is saved as incomplete.",
+        False,
+    ),
+}
+
+
+def sample_retrieval() -> SampleRetrieval:
+    return SampleRetrieval(dict(SAMPLE_TEXTS))

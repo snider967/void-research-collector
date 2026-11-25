@@ -13,8 +13,9 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
+from .adapters import sample_retrieval
 from .articles import add_manual_url
 from .collection import (
     STATE_TRANSITIONS,
@@ -24,8 +25,29 @@ from .collection import (
     start_rehearsal,
 )
 from .coverage import LIMITATION, STATUS_LABELS, coverage_matrix, route_status_counts
+from .coverage import reference_sensitivity
 from .database import OPERATIONS, connect, read_foundation
-from .permissions import permission_summary
+from .jobs import ACTIONS as JOB_ACTIONS, change_state, load_job, recover_interrupted
+from .link_import import (
+    LinkFileError, parse_link_csv, parse_pasted_links, preview_links, save_links, source_lookup,
+)
+from .permissions import decide, permission_summary, route_by_id
+from .reference import (
+    ReferenceFileError, discovered_urls, parse_reference_csv, publisher_outlets, template_csv,
+)
+from .retrieval import (
+    article_state_counts, create_retrieval_job, latest_job_id, retrieval_routes, run_retrieval_step,
+)
+from .screens import (
+    LinkPreview, ReferenceCheck, RetrievalRoute, bulk_links_panel, reference_panel, retrieval_panel,
+)
+from .uploads import UploadError, UploadedFile, boundary_of, parse_form_data
+
+MAX_UPLOAD_BYTES = 5_100_000
+FORM_POSTS = ("/quit", "/collection/demo", "/articles/manual-url", "/links/confirm", "/reference/clear", "/retrieval")
+UPLOAD_POSTS = ("/links/preview", "/reference/check")
+# Offline adapters by (source, route). Publisher routes have none in this build.
+RETRIEVAL_ADAPTERS = {("synthetic", "sample-articles"): sample_retrieval}
 
 OPERATION_LABELS = {
     "discovery": "finding links", "retrieval": "downloading", "metadata_retention": "saving links",
@@ -73,10 +95,12 @@ class FoundationHandler(BaseHTTPRequestHandler):
         # Request URLs can contain a local startup credential.
         return
 
-    def respond(self, status: HTTPStatus, body: str = "", **headers: str) -> None:
+    def respond(
+        self, status: HTTPStatus, body: str = "", content_type: str = "text/html; charset=utf-8", **headers: str,
+    ) -> None:
         payload = body.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         # "no-referrer" makes Chromium and Firefox send "Origin: null" on form
@@ -135,6 +159,11 @@ class FoundationHandler(BaseHTTPRequestHandler):
             return
         if path.path == "/" and not path.query:
             self.respond(HTTPStatus.OK, self.home())
+        elif path.path == "/reference/template.csv" and not path.query:
+            self.respond(
+                HTTPStatus.OK, template_csv(), "text/csv; charset=utf-8",
+                **{"Content-Disposition": 'attachment; filename="reference-set-template.csv"'},
+            )
         else:
             self.respond(HTTPStatus.NOT_FOUND)
 
@@ -142,15 +171,25 @@ class FoundationHandler(BaseHTTPRequestHandler):
         if not self.allowed_host():
             self.respond(HTTPStatus.BAD_REQUEST)
             return
-        if self.path not in ("/quit", "/collection/demo", "/articles/manual-url"):
+        if self.path not in FORM_POSTS + UPLOAD_POSTS:
             self.respond(HTTPStatus.NOT_FOUND)
             return
+        content_type = self.headers.get("Content-Type") or ""
         if (
             not self.authenticated()
             or self.headers.get_all("Origin") != [self.server.origin]
-            or self.headers.get("Content-Type") != "application/x-www-form-urlencoded"
+            or (self.path in FORM_POSTS and content_type != "application/x-www-form-urlencoded")
+            or (self.path in UPLOAD_POSTS and boundary_of(content_type) is None)
         ):
             self.respond(HTTPStatus.FORBIDDEN)
+            return
+        handler = {
+            "/links/preview": self.post_links_preview, "/links/confirm": self.post_links_confirm,
+            "/reference/check": self.post_reference_check, "/reference/clear": self.post_reference_clear,
+            "/retrieval": self.post_retrieval,
+        }.get(self.path)
+        if handler is not None:
+            handler()
             return
         if self.path == "/collection/demo":
             self.post_rehearsal()
@@ -203,6 +242,206 @@ class FoundationHandler(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.FORBIDDEN)
             return None
         return form
+
+    def read_upload(self, text_fields: set[str], file_fields: set[str]) -> dict | None:
+        """Read one multipart body from the app's own form, or respond with an error and return None."""
+        lengths = self.headers.get_all("Content-Length") or []
+        if (
+            len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit()
+            or len(lengths[0]) > len(str(MAX_UPLOAD_BYTES)) or "Transfer-Encoding" in self.headers
+        ):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return None
+        length = int(lengths[0])
+        if length > MAX_UPLOAD_BYTES:
+            self.respond(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                "<p>The file is larger than 5 MB. Split it into smaller files.</p><p><a href='/'>Return</a></p>",
+            )
+            return None
+        try:
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise UploadError("incomplete body")
+            form = parse_form_data(self.headers["Content-Type"], body, text_fields | {"csrf"}, file_fields)
+        except UploadError:
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return None
+        if not same_token(form["csrf"], self.server.csrf_key):
+            self.respond(HTTPStatus.FORBIDDEN)
+            return None
+        return form
+
+    def screen_state(self) -> dict:
+        # Kept in memory only, so research data from uploads never goes into the database or logs.
+        state = getattr(self.server, "screens", None)
+        if state is None:
+            state = self.server.screens = {}
+        return state
+
+    def post_links_preview(self) -> None:
+        form = self.read_upload({"source", "links"}, {"file"})
+        if form is None:
+            return
+        state = self.screen_state()
+        state.pop("link_saved", None)
+        upload: UploadedFile = form["file"]
+        database = self.server.database
+        try:
+            with closing(connect(database)) as connection:
+                lookup = source_lookup(connection)
+                names = dict(connection.execute("SELECT slug, display_name FROM sources"))
+            if upload.data:
+                rows = parse_link_csv(upload.data, lookup)
+                origin = upload.filename or "the chosen file"
+            elif form["source"] in names:
+                name = names[form["source"]]
+                rows = parse_pasted_links(form["links"], form["source"], name)
+                origin = f"pasted links for {name}"
+            else:
+                raise LinkFileError("Choose a file, or choose a source and paste links.")
+            if not rows:
+                raise LinkFileError("No links were found.")
+            outcomes = preview_links(database, rows)
+        except LinkFileError as error:
+            state.pop("link_preview", None)
+            state["link_notice"] = f"{error} Nothing was saved."
+        except sqlite3.Error:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                         '<p>The links could not be checked.</p><p><a href="/#bulk-links">Return</a> and try again.</p>')
+            return
+        else:
+            state["link_preview"] = LinkPreview(token_urlsafe(16), origin, rows, outcomes)
+        self.respond(HTTPStatus.SEE_OTHER, Location="/#bulk-links")
+
+    def post_links_confirm(self) -> None:
+        form = self.read_form({"csrf", "token", "action"}, 999)
+        if form is None:
+            return
+        state = self.screen_state()
+        preview: LinkPreview | None = state.get("link_preview")
+        if preview is None or not same_token(form["token"], preview.token) or form["action"] not in ("save", "discard"):
+            state["link_notice"] = "That check is out of date. Nothing was saved. Check the links again."
+            self.respond(HTTPStatus.SEE_OTHER, Location="/#bulk-links")
+            return
+        del state["link_preview"]
+        if form["action"] == "discard":
+            state["link_notice"] = "Cancelled. Nothing was saved."
+        else:
+            try:
+                state["link_saved"] = save_links(self.server.database, preview.rows)
+            except sqlite3.Error:
+                self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                             '<p>No links were saved.</p><p><a href="/#bulk-links">Return</a> and try again.</p>')
+                return
+        self.respond(HTTPStatus.SEE_OTHER, Location="/#bulk-links")
+
+    def post_reference_check(self) -> None:
+        form = self.read_upload(set(), {"file"})
+        if form is None:
+            return
+        state = self.screen_state()
+        upload: UploadedFile = form["file"]
+        state.pop("reference_error", None)
+        try:
+            if not upload.data:
+                raise ReferenceFileError("Choose the reference list file first.")
+            with closing(connect(self.server.database)) as connection:
+                outlets = publisher_outlets(connection)
+                start, end = connection.execute("SELECT start_date, end_date FROM projects WHERE id = 1").fetchone()
+                found = discovered_urls(connection)
+                publisher_found = connection.execute(
+                    "SELECT COUNT(*) FROM discovery_records AS record JOIN sources AS source "
+                    "ON source.slug = record.source_slug WHERE source.kind = 'publisher'"
+                ).fetchone()[0]
+            load = parse_reference_csv(upload.data, outlets, date.fromisoformat(start), date.fromisoformat(end))
+        except ReferenceFileError as error:
+            state["reference_error"] = str(error)
+        except sqlite3.Error:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                         '<p>The list could not be checked.</p><p><a href="/#reference">Return</a> and try again.</p>')
+            return
+        else:
+            state["reference"] = ReferenceCheck(
+                upload.filename or "reference list", load, reference_sensitivity(load.items, found), publisher_found,
+            )
+        self.respond(HTTPStatus.SEE_OTHER, Location="/#reference")
+
+    def post_reference_clear(self) -> None:
+        if self.read_form({"csrf"}, 999) is None:
+            return
+        state = self.screen_state()
+        state.pop("reference", None)
+        state.pop("reference_error", None)
+        self.respond(HTTPStatus.SEE_OTHER, Location="/#reference")
+
+    def post_retrieval(self) -> None:
+        form = self.read_form({"csrf", "action", "source", "job", "page"}, 999)
+        if form is None:
+            return
+        action, source = form["action"], form["source"]
+        if any(not v.isascii() or not v.isdecimal() or len(v) > 18 for v in (form["job"], form["page"])):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        job_id, checkpoint = int(form["job"]), int(form["page"])
+        if action not in ("start", "next") and action not in JOB_ACTIONS:
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        database = self.server.database
+        state = self.screen_state()
+        now = datetime.now(UTC)
+        try:
+            with closing(connect(database)) as connection:
+                route = next(
+                    (r for r in retrieval_routes(connection) if r[1] == source), None,
+                )
+                job = load_job(connection, job_id) if job_id else None
+            if route is None or (job is not None and job.route_id != route[0]):
+                self.respond(HTTPStatus.BAD_REQUEST)
+                return
+            adapter_factory = RETRIEVAL_ADAPTERS.get((route[1], route[3]))
+            if action == "start":
+                # The form's job number makes a repeated submission a no-op.
+                with closing(connect(database)) as connection:
+                    current = latest_job_id(connection, route[0]) or 0
+                if current == job_id and adapter_factory is not None:
+                    created = create_retrieval_job(database, route[1], route[3], f"retrieval:{route[0]}:{job_id}", now)
+                    if created is None:
+                        state["retrieval_notice"] = "Downloading is already running for this source."
+            elif job is None:
+                state["retrieval_notice"] = "That screen was out of date. Nothing changed."
+            elif action == "next":
+                if adapter_factory is None:
+                    state["retrieval_notice"] = "Downloading is not available for this source in this build."
+                else:
+                    recover_interrupted(database, now)
+                    run_retrieval_step(database, job.id, adapter_factory(), now, expected_checkpoint=checkpoint)
+            else:
+                change_state(database, job.id, action, now, expected_checkpoint=checkpoint)
+        except (sqlite3.Error, RuntimeError, LookupError):
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                         '<p>The download change could not be saved.</p><p><a href="/#retrieval">Return</a> and try again.</p>')
+            return
+        self.respond(HTTPStatus.SEE_OTHER, Location=f"/#retrieval-{route[1]}")
+
+    def retrieval_routes_view(self) -> list[RetrievalRoute]:
+        views = []
+        with closing(connect(self.server.database)) as connection:
+            for route_id, slug, name, key, description in retrieval_routes(connection):
+                route = route_by_id(connection, route_id)
+                permitted = (
+                    (slug, key) in RETRIEVAL_ADAPTERS
+                    and all(decide(connection, route, op).state == "permitted" for op in ("retrieval", "text_retention"))
+                )
+                job_id = latest_job_id(connection, route_id)
+                job = load_job(connection, job_id) if job_id else None
+                views.append(RetrievalRoute(
+                    slug, name, description, permitted, job.id if job else 0, job.state if job else None,
+                    job.checkpoint if job else 0, job.attempts if job else 0,
+                    job.next_attempt_at if job else None, job.error_detail if job else None,
+                    article_state_counts(connection, slug),
+                ))
+        return views
 
     def post_manual_url(self) -> None:
         form = self.read_form({"csrf", "source", "url", "title"}, 8192)
@@ -323,6 +562,26 @@ class FoundationHandler(BaseHTTPRequestHandler):
 <button type="submit">Save link</button>
 </form></section>"""
 
+    def bulk_links_section(self) -> str:
+        state = self.screen_state()
+        with closing(connect(self.server.database)) as connection:
+            sources = connection.execute(
+                "SELECT slug, display_name FROM sources ORDER BY kind, display_name"
+            ).fetchall()
+        return bulk_links_panel(
+            self.server.csrf_key, sources, state.get("link_preview"), state.pop("link_saved", None),
+            state.pop("link_notice", None),
+        )
+
+    def retrieval_section(self) -> str:
+        return retrieval_panel(
+            self.server.csrf_key, self.retrieval_routes_view(), self.screen_state().pop("retrieval_notice", None),
+        )
+
+    def reference_section(self) -> str:
+        state = self.screen_state()
+        return reference_panel(self.server.csrf_key, state.get("reference"), state.pop("reference_error", None))
+
     def sources_panel(self) -> str:
         with closing(connect(self.server.database)) as connection:
             summary = permission_summary(connection)
@@ -364,10 +623,12 @@ class FoundationHandler(BaseHTTPRequestHandler):
 <title>Research Collector</title>
 <style>
 body {{ background:#f7f6f2;color:#253a32;font:1.05rem/1.6 system-ui,sans-serif;margin:0 }}
-main {{ max-width:42rem;margin:clamp(2rem,8vw,6rem) auto;padding:0 1.5rem }}
+main {{ max-width:52rem;margin:clamp(2rem,8vw,6rem) auto;padding:0 1.5rem }}
 section {{ border-block:1px solid #a3afa8;padding:1rem 0;margin:2rem 0 }}
 table {{ border-collapse:collapse;font-size:.92rem }} th, td {{ border-bottom:1px solid #a3afa8;padding:.3rem .5rem;text-align:left;vertical-align:top }}
-input, select {{ font:inherit }}
+input, select, textarea {{ font:inherit }} caption {{ text-align:left;font-weight:600;padding:.3rem 0 }}
+.wrap {{ overflow-wrap:anywhere }} button.secondary {{ background:#e4e8e5;color:#253a32 }}
+details summary {{ cursor:pointer }}
 button {{ background:#35594c;color:white;font:inherit;padding:.55rem 1rem;border:0;border-radius:.3rem;margin:0 .5rem .5rem 0 }}
 :focus-visible {{ outline:3px solid #253a32;outline-offset:4px }}
 </style></head><body><main>
@@ -378,6 +639,9 @@ button {{ background:#35594c;color:white;font:inherit;padding:.55rem 1rem;border
 <p><strong>Test record</strong> {escape(collection_id)} · {escape(headline)}</p></section>
 {self.rehearsal_panel()}
 {self.manual_link_panel()}
+{self.bulk_links_section()}
+{self.retrieval_section()}
+{self.reference_section()}
 {self.sources_panel()}
 <form action="/quit" method="post"><input type="hidden" name="csrf" value="{self.server.csrf_key}">
 <button type="submit">Quit Research Collector</button></form>

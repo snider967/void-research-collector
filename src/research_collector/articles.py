@@ -99,31 +99,42 @@ def add_manual_url(database: Path, source_slug: str, url: str, title_hint: str |
     now = utc_now()
     with closing(connect(database)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        name = source_name(connection, source_slug)
-        route = find_route(connection, source_slug, MANUAL_ROUTE)
-        if name is None or route is None:
-            return ImportResult("invalid", "Choose one of the listed sources.")
-        try:
-            require(connection, route, "metadata_retention")
-        except OperationNotPermitted:
-            return ImportResult(
-                "blocked",
-                f"Saving links for {name} is waiting for permission guidance. Nothing was saved.",
-            )
-        try:
-            normalized = normalize_url(url, allowed_hosts(connection, source_slug))
-            title = clean_title(title_hint)
-        except InvalidUrl as error:
-            return ImportResult("invalid", f"{error} Nothing was saved.")
-        article_id, collection_id, created = identify_article(
-            connection, route, normalized, url, title, "manual_url", "discovered", now,
+        return save_manual_url(connection, source_slug, url, title_hint, now)
+
+
+def save_manual_url(
+    connection: sqlite3.Connection, source_slug: str, url: str, title_hint: str | None, now: str,
+) -> ImportResult:
+    """Save one hand-entered link. Call inside a write transaction.
+
+    Single links and bulk imports both use this, so a bulk preview (run and
+    rolled back) gives the same outcome as saving.
+    """
+    name = source_name(connection, source_slug)
+    route = find_route(connection, source_slug, MANUAL_ROUTE)
+    if name is None or route is None:
+        return ImportResult("invalid", "Choose one of the listed sources.")
+    try:
+        require(connection, route, "metadata_retention")
+    except OperationNotPermitted:
+        return ImportResult(
+            "blocked",
+            f"Saving links for {name} is waiting for permission guidance. Nothing was saved.",
         )
-        if not created:
-            record_event(connection, article_id, "manual_url_repeated", route, url, None, now)
-            return ImportResult(
-                "duplicate", f"This link is already saved as {collection_id}.", collection_id,
-            )
-        return ImportResult("added", f"Saved as {collection_id}. Its text has not been retrieved.", collection_id)
+    try:
+        normalized = normalize_url(url, allowed_hosts(connection, source_slug))
+        title = clean_title(title_hint)
+    except InvalidUrl as error:
+        return ImportResult("invalid", f"{error} Nothing was saved.")
+    article_id, collection_id, created = identify_article(
+        connection, route, normalized, url, title, "manual_url", "discovered", now,
+    )
+    if not created:
+        record_event(connection, article_id, "manual_url_repeated", route, url, None, now)
+        return ImportResult(
+            "duplicate", f"This link is already saved as {collection_id}.", collection_id,
+        )
+    return ImportResult("added", f"Saved as {collection_id}. Its text has not been retrieved.", collection_id)
 
 
 def normalize_text(text: str) -> str:
