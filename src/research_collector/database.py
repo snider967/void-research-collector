@@ -1,10 +1,11 @@
 """Transactional SQLite migrations for the local development database."""
 
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -58,6 +59,217 @@ SCHEMA_V2 = (
     )""",
 )
 
+JOB_STATES = (
+    "queued", "running", "paused", "retry_wait",
+    "complete", "failed", "restricted", "cancelled",
+)
+ACTIVE_JOB_STATES = ("queued", "running", "paused", "retry_wait")
+ERROR_CLASSES = (
+    "network_unavailable", "timeout", "server_error", "rate_limited",
+    "access_denied", "permission_pending", "parser_failure", "invalid_data", "internal",
+)
+OPERATIONS = (
+    "discovery", "retrieval", "metadata_retention", "text_retention",
+    "html_retention", "export", "backup",
+)
+RETRIEVAL_STATES = (
+    "discovered", "metadata_available", "retrieval_pending", "retrieval_blocked",
+    "retrieval_failed", "text_incomplete", "text_available", "manual_resolution",
+)
+ARTICLE_ORIGINS = ("foundation_demo", "discovery", "manual_url", "manual_text")
+
+
+def _in(values: tuple[str, ...]) -> str:
+    return "(" + ", ".join(f"'{value}'" for value in values) + ")"
+
+
+# Version 3 adds source routes with per-operation permissions, a retrying job
+# state machine, article identity separate from discovery, permitted text
+# versions and an append-only article event log.
+SCHEMA_V3 = (
+    """ALTER TABLE sources ADD COLUMN kind TEXT NOT NULL DEFAULT 'publisher'
+        CHECK (kind IN ('publisher', 'synthetic'))""",
+    """CREATE TABLE source_hosts (
+        source_slug TEXT NOT NULL REFERENCES sources(slug),
+        host TEXT NOT NULL CHECK (host = lower(host) AND length(host) > 0),
+        PRIMARY KEY (source_slug, host)
+    )""",
+    """CREATE TABLE routes (
+        id INTEGER PRIMARY KEY,
+        source_slug TEXT NOT NULL REFERENCES sources(slug),
+        route_key TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('discovery', 'retrieval', 'import')),
+        network TEXT NOT NULL CHECK (network IN ('none', 'public_internet')),
+        description TEXT NOT NULL,
+        UNIQUE (source_slug, route_key)
+    )""",
+    f"""CREATE TABLE route_permissions (
+        route_id INTEGER NOT NULL REFERENCES routes(id),
+        operation TEXT NOT NULL CHECK (operation IN {_in(OPERATIONS)}),
+        state TEXT NOT NULL CHECK (state IN ('unknown', 'denied', 'permitted')),
+        basis TEXT NOT NULL DEFAULT '',
+        evidence_ref TEXT NOT NULL DEFAULT '',
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (route_id, operation),
+        CHECK (state <> 'permitted' OR (length(basis) > 0 AND length(evidence_ref) > 0))
+    )""",
+    """CREATE TABLE permission_events (
+        id INTEGER PRIMARY KEY,
+        route_id INTEGER NOT NULL REFERENCES routes(id),
+        operation TEXT NOT NULL,
+        state TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        evidence_ref TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    )""",
+    # This build cannot permit any operation on a route that reaches the
+    # internet. Lifting this guard requires a reviewed migration once the
+    # route-specific guidance is recorded.
+    """CREATE TRIGGER route_permissions_offline_insert
+        BEFORE INSERT ON route_permissions
+        WHEN NEW.state = 'permitted'
+            AND (SELECT network FROM routes WHERE id = NEW.route_id) <> 'none'
+        BEGIN SELECT RAISE(ABORT, 'network routes cannot be permitted in this build'); END""",
+    """CREATE TRIGGER route_permissions_offline_update
+        BEFORE UPDATE ON route_permissions
+        WHEN NEW.state = 'permitted'
+            AND (SELECT network FROM routes WHERE id = NEW.route_id) <> 'none'
+        BEGIN SELECT RAISE(ABORT, 'network routes cannot be permitted in this build'); END""",
+    """CREATE TABLE id_counters (
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        kind TEXT NOT NULL,
+        next_value INTEGER NOT NULL CHECK (next_value >= 1),
+        PRIMARY KEY (project_id, kind)
+    )""",
+    f"""CREATE TABLE articles_v3 (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        source_slug TEXT NOT NULL REFERENCES sources(slug),
+        collection_id TEXT NOT NULL,
+        origin TEXT NOT NULL CHECK (origin IN {_in(ARTICLE_ORIGINS)}),
+        synthetic INTEGER NOT NULL CHECK (synthetic IN (0, 1)),
+        headline TEXT,
+        canonical_url TEXT,
+        retrieval_state TEXT NOT NULL CHECK (retrieval_state IN {_in(RETRIEVAL_STATES)}),
+        retrieval_detail TEXT,
+        first_seen_at TEXT NOT NULL,
+        UNIQUE (project_id, collection_id),
+        UNIQUE (project_id, source_slug, canonical_url)
+    )""",
+    f"""CREATE TABLE collection_jobs_v3 (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER NOT NULL REFERENCES collection_runs(id),
+        route_id INTEGER NOT NULL REFERENCES routes(id),
+        idempotency_key TEXT NOT NULL UNIQUE,
+        window_start TEXT,
+        window_end TEXT,
+        state TEXT NOT NULL CHECK (state IN {_in(JOB_STATES)}),
+        checkpoint INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint >= 0),
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+        max_attempts INTEGER NOT NULL DEFAULT 4 CHECK (max_attempts >= 1),
+        max_pages INTEGER NOT NULL DEFAULT 500 CHECK (max_pages >= 1),
+        next_attempt_at TEXT,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        error_class TEXT CHECK (error_class IS NULL OR error_class IN {_in(ERROR_CLASSES)}),
+        error_detail TEXT,
+        rejected_candidates INTEGER NOT NULL DEFAULT 0 CHECK (rejected_candidates >= 0),
+        updated_at TEXT NOT NULL,
+        CHECK ((state = 'retry_wait') = (next_attempt_at IS NOT NULL)),
+        CHECK ((state = 'running') = (lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL)),
+        CHECK (window_start IS NULL OR window_end IS NULL OR window_start <= window_end)
+    )""",
+    """CREATE TABLE discovery_records_v3 (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER NOT NULL REFERENCES collection_runs(id),
+        job_id INTEGER NOT NULL REFERENCES collection_jobs(id),
+        route_id INTEGER NOT NULL REFERENCES routes(id),
+        source_slug TEXT NOT NULL REFERENCES sources(slug),
+        discovered_url TEXT NOT NULL,
+        normalized_url TEXT NOT NULL,
+        title_hint TEXT,
+        page INTEGER NOT NULL CHECK (page >= 0),
+        discovered_at TEXT NOT NULL,
+        article_id INTEGER REFERENCES articles(id),
+        UNIQUE (job_id, page, normalized_url)
+    )""",
+    """CREATE TABLE article_versions (
+        id INTEGER PRIMARY KEY,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        revision INTEGER NOT NULL CHECK (revision >= 1),
+        body_text TEXT NOT NULL CHECK (length(body_text) > 0),
+        content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+        completeness TEXT NOT NULL CHECK (completeness IN ('complete', 'incomplete')),
+        origin TEXT NOT NULL CHECK (origin IN ('manual_text', 'retrieval')),
+        route_id INTEGER NOT NULL REFERENCES routes(id),
+        recorded_at TEXT NOT NULL,
+        UNIQUE (article_id, revision),
+        UNIQUE (article_id, content_sha256)
+    )""",
+    """CREATE TABLE article_events (
+        id INTEGER PRIMARY KEY,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        event TEXT NOT NULL,
+        route_id INTEGER REFERENCES routes(id),
+        original_url TEXT,
+        detail TEXT,
+        recorded_at TEXT NOT NULL
+    )""",
+    """CREATE TRIGGER article_events_append_only_update BEFORE UPDATE ON article_events
+        BEGIN SELECT RAISE(ABORT, 'article events are append-only'); END""",
+    """CREATE TRIGGER article_events_append_only_delete BEFORE DELETE ON article_events
+        BEGIN SELECT RAISE(ABORT, 'article events are append-only'); END""",
+)
+
+# Candidate routes from docs/sources/PUBLISHER_FEASIBILITY.md. All stay
+# unknown until the route-specific guidance is recorded.
+PUBLISHER_HOSTS = {
+    "cbc": ("cbc.ca", "www.cbc.ca"),
+    "ctv": ("ctvnews.ca", "www.ctvnews.ca", "atlantic.ctvnews.ca"),
+    "global": ("globalnews.ca", "www.globalnews.ca"),
+}
+PUBLISHER_ROUTES = {
+    "cbc": (
+        ("rss-new-brunswick", "discovery", "public_internet", "CBC New Brunswick RSS feed"),
+        ("site-pages", "discovery", "public_internet", "CBC regional and national pages"),
+        ("article-pages", "retrieval", "public_internet", "CBC article pages"),
+    ),
+    "ctv": (
+        ("sitemap", "discovery", "public_internet", "CTV News sitemaps"),
+        ("site-pages", "discovery", "public_internet", "CTV regional and national pages"),
+        ("article-pages", "retrieval", "public_internet", "CTV article pages"),
+    ),
+    "global": (
+        ("rss-feeds", "discovery", "public_internet", "Global News New Brunswick and national RSS"),
+        ("site-pages", "discovery", "public_internet", "Global News regional, national and topic pages"),
+        ("article-pages", "retrieval", "public_internet", "Global News article pages"),
+    ),
+}
+SHARED_PUBLISHER_ROUTES = (
+    ("common-crawl-index", "discovery", "public_internet", "Common Crawl URL index (metadata only)"),
+    ("manual-entry", "import", "none", "Links and text entered by the researcher"),
+)
+SYNTHETIC_ROUTES = (
+    ("sample-pages", "discovery", "none", "Offline sample discovery pages"),
+    ("sample-articles", "retrieval", "none", "Offline sample article text"),
+    ("manual-entry", "import", "none", "Sample links and text entered in tests"),
+)
+PENDING_BASIS = "Awaiting route-specific guidance from the UNB copyright librarian."
+PENDING_EVIDENCE = "docs/sources/UNB_COPYRIGHT_INQUIRY.md"
+SYNTHETIC_BASIS = "Project-made offline sample with no third-party content."
+SYNTHETIC_EVIDENCE = "docs/TECHNICAL_SPECIFICATION.md#offline-collection-implementation"
+
+
+def utc_now() -> str:
+    return iso(datetime.now(UTC))
+
+
+def iso(moment: datetime) -> str:
+    """Return a fixed-width UTC timestamp, so stored values compare as text."""
+    if moment.tzinfo is None:
+        raise ValueError("timestamps must be timezone-aware")
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
+
 
 def connect(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(path, timeout=5)
@@ -66,18 +278,30 @@ def connect(path: Path) -> sqlite3.Connection:
 
 
 def initialize(path: Path) -> None:
-    with closing(connect(path)) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version == SCHEMA_VERSION:
-            return
-        if version not in (0, 1):
-            raise RuntimeError(f"Unsupported proof database schema {version}.")
-        if version == 0:
-            install_foundation(connection)
-        for statement in SCHEMA_V2:
-            connection.execute(statement)
-        connection.execute("PRAGMA user_version = 2")
+    with closing(connect(path)) as connection:
+        # Table rebuilds in v3 follow SQLite's documented procedure, which
+        # needs foreign key enforcement off outside the transaction and a
+        # foreign key check before commit.
+        connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if version == SCHEMA_VERSION:
+                    return
+                if version not in (0, 1, 2):
+                    raise RuntimeError(f"Unsupported proof database schema {version}.")
+                if version == 0:
+                    install_foundation(connection)
+                if version <= 1:
+                    for statement in SCHEMA_V2:
+                        connection.execute(statement)
+                upgrade_to_v3(connection)
+                if connection.execute("PRAGMA foreign_key_check").fetchall():
+                    raise RuntimeError("The database upgrade failed its integrity check.")
+                connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        finally:
+            connection.execute("PRAGMA foreign_keys = ON")
 
 
 def install_foundation(connection: sqlite3.Connection) -> None:
@@ -97,13 +321,96 @@ def install_foundation(connection: sqlite3.Connection) -> None:
     )
 
 
+def upgrade_to_v3(connection: sqlite3.Connection) -> None:
+    now = utc_now()
+    for statement in SCHEMA_V3:
+        connection.execute(statement)
+    connection.execute(
+        "INSERT INTO sources (slug, display_name, permission_state, kind) "
+        "VALUES ('synthetic', 'Sample source (offline)', 'disabled', 'synthetic')"
+    )
+    hosts = [(slug, host) for slug, names in PUBLISHER_HOSTS.items() for host in names]
+    hosts.append(("synthetic", "examples.invalid"))
+    connection.executemany("INSERT INTO source_hosts VALUES (?, ?)", hosts)
+
+    for slug, routes in PUBLISHER_ROUTES.items():
+        for route in routes + SHARED_PUBLISHER_ROUTES:
+            route_id = _insert_route(connection, slug, route)
+            connection.executemany(
+                "INSERT INTO route_permissions VALUES (?, ?, 'unknown', ?, ?, ?)",
+                ((route_id, operation, PENDING_BASIS, PENDING_EVIDENCE, now) for operation in OPERATIONS),
+            )
+    for route in SYNTHETIC_ROUTES:
+        route_id = _insert_route(connection, "synthetic", route)
+        connection.executemany(
+            "INSERT INTO route_permissions VALUES (?, ?, 'permitted', ?, ?, ?)",
+            ((route_id, operation, SYNTHETIC_BASIS, SYNTHETIC_EVIDENCE, now) for operation in OPERATIONS),
+        )
+    connection.execute(
+        "INSERT INTO permission_events (route_id, operation, state, basis, evidence_ref, recorded_at) "
+        "SELECT route_id, operation, state, basis, evidence_ref, recorded_at FROM route_permissions"
+    )
+    connection.execute("INSERT INTO id_counters VALUES (1, 'ART', 1)")
+
+    connection.execute(
+        """INSERT INTO articles_v3 (id, project_id, source_slug, collection_id, origin, synthetic,
+               headline, canonical_url, retrieval_state, retrieval_detail, first_seen_at)
+           SELECT id, project_id, source_slug, collection_id, 'foundation_demo', 1,
+               headline, NULL, 'metadata_available', NULL, ?
+           FROM articles""",
+        (now,),
+    )
+    connection.execute("DROP TABLE articles")
+    connection.execute("ALTER TABLE articles_v3 RENAME TO articles")
+
+    sample_route = connection.execute(
+        "SELECT id FROM routes WHERE source_slug = 'synthetic' AND route_key = 'sample-pages'"
+    ).fetchone()[0]
+    connection.execute(
+        """INSERT INTO collection_jobs_v3 (id, run_id, route_id, idempotency_key, state,
+               checkpoint, updated_at)
+           SELECT run_id, run_id, ?, 'rehearsal:' || run_id, state, checkpoint, updated_at
+           FROM collection_jobs""",
+        (sample_route,),
+    )
+    connection.execute(
+        """INSERT INTO discovery_records_v3 (run_id, job_id, route_id, source_slug, discovered_url,
+               normalized_url, title_hint, page, discovered_at)
+           SELECT run_id, run_id, ?, 'synthetic', discovered_url, discovered_url, title_hint,
+               page, discovered_at
+           FROM discovery_records""",
+        (sample_route,),
+    )
+    connection.execute("DROP TABLE discovery_records")
+    connection.execute("DROP TABLE collection_jobs")
+    connection.execute("ALTER TABLE collection_jobs_v3 RENAME TO collection_jobs")
+    connection.execute("ALTER TABLE discovery_records_v3 RENAME TO discovery_records")
+    connection.execute(
+        f"""CREATE UNIQUE INDEX collection_one_active_job_per_route
+            ON collection_jobs (route_id) WHERE state IN {_in(ACTIVE_JOB_STATES)}"""
+    )
+    connection.execute("CREATE INDEX collection_jobs_run ON collection_jobs (run_id)")
+    connection.execute("CREATE INDEX discovery_records_article ON discovery_records (article_id)")
+    connection.execute("CREATE INDEX article_events_article ON article_events (article_id)")
+
+
+def _insert_route(connection: sqlite3.Connection, slug: str, route: tuple[str, str, str, str]) -> int:
+    key, kind, network, description = route
+    return connection.execute(
+        "INSERT INTO routes (source_slug, route_key, kind, network, description) VALUES (?, ?, ?, ?, ?)",
+        (slug, key, kind, network, description),
+    ).lastrowid
+
+
 def read_foundation(path: Path) -> tuple[list[str], tuple[str, str]]:
     with closing(connect(path)) as connection:
         outlets = [
             row[0]
-            for row in connection.execute("SELECT display_name FROM sources ORDER BY display_name")
+            for row in connection.execute(
+                "SELECT display_name FROM sources WHERE kind = 'publisher' ORDER BY display_name"
+            )
         ]
         article = connection.execute(
-            "SELECT collection_id, headline FROM articles WHERE synthetic = 1"
+            "SELECT collection_id, headline FROM articles WHERE origin = 'foundation_demo'"
         ).fetchone()
         return outlets, article

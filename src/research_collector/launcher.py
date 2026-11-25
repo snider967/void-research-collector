@@ -8,6 +8,7 @@ import sys
 import time
 import webbrowser
 
+from .collection import recover_on_startup
 from .database import initialize
 from .web import FoundationServer
 
@@ -39,6 +40,8 @@ def launch(directory: Path, open_browser=webbrowser.open) -> None:
 
         endpoint.unlink(missing_ok=True)
         initialize(database)
+        # Collection runs only while the app is open; resume interrupted work here.
+        recover_on_startup(database)
         with FoundationServer(database) as server:
             pending = endpoint.with_suffix(".tmp")
             pending.write_text(server.launch_url, encoding="ascii")

@@ -1,13 +1,13 @@
 # Research Collector
 
-Research Collector is a local research application in development. Its intended workflow covers article discovery, screening, and reporting. The current development build is **v0.2.0.dev0**. It adds an offline collection rehearsal with synthetic records and a durable SQLite checkpoint.
+Research Collector is a local research application in development. Its intended workflow covers article discovery, screening, and reporting. The current development build is **v0.2.0.dev0** (database schema 3). It adds an offline collection rehearsal and the collection model behind it: durable retrying jobs, route-specific permissions enforced where operations run, article identity, retrieval states, manual link entry and coverage reporting. All of it uses synthetic records.
 
 ## Current status
 
 | Area | Status |
 |---|---|
-| Local proof | Starts a browser interface on numeric localhost without hostname resolution, shows the synthetic foundation record and a collection test with start, process next page, pause, resume and cancel controls. |
-| Publisher collection | Disabled. Route-specific permissions and coverage still need validation. |
+| Local proof | Starts a browser interface on numeric localhost without hostname resolution. It shows the synthetic foundation record, a collection test (start, process next page, pause, resume, cancel, retry), an article link form and a table of sources, routes, permissions and study-month coverage. |
+| Publisher collection | Disabled. Every publisher route's permissions are unknown, the database refuses to permit any internet route in this build, and no network adapter exists. |
 | macOS ARM64 | The first native VM build passed all eight tests and produced a signed ARM64 bundle. The verified foundation package passed installation, launch, and quit on the target M4 Mac running macOS Tahoe 26.6.2. |
 
 ## Develop and test on Linux
@@ -26,7 +26,7 @@ PYTHONPATH=src python3.12 -m research_collector
 
 The launcher opens your browser and stores the proof database in a separate user data directory. In **Collection test**, start a run and process one page at a time. You can pause and reopen the app to verify the saved checkpoint. Use **Quit Research Collector** in the browser to stop the local server.
 
-The v0.1.0 strict Linux suite passed all nine tests on November 24, 2026. On November 25, the 14-test v0.2.0 development suite passed in full, including the strict live localhost test, on a Linux host that permits TCP sockets. Hosts that deny localhost TCP skip that one test unless `RC_REQUIRE_LOOPBACK=1` is set.
+On November 25, 2026, the 68-test suite passed in full on Linux, including the strict live localhost test. It also covers the Common Crawl tools in `tools/`. Hosts that deny localhost TCP skip that one test unless `RC_REQUIRE_LOOPBACK=1` is set. The browser forms were checked in a Chromium-based browser. Firefox is untested.
 
 ## Common Crawl feasibility tools
 
