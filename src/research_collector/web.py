@@ -12,14 +12,22 @@ import sqlite3
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
+from contextlib import closing
+from datetime import UTC, datetime
+
+from .articles import add_manual_url
 from .collection import (
     STATE_TRANSITIONS,
     change_rehearsal_state,
-    current_rehearsal,
+    current_detail,
     process_page,
     start_rehearsal,
 )
-from .database import read_foundation
+from .coverage import LIMITATION, STATUS_LABELS, coverage_matrix, route_status_counts
+from .database import OPERATIONS, connect, read_foundation
+from .permissions import permission_summary
+
+PERMISSION_LABELS = {"permitted": "Permitted", "unknown": "Waiting for guidance", "denied": "Not permitted"}
 
 
 def same_token(value: str, token: str) -> bool:
@@ -33,6 +41,7 @@ class FoundationServer(HTTPServer):
         self.session_key = token_urlsafe(32)
         self.cookie_name = "rc_" + token_urlsafe(12)
         self.csrf_key = token_urlsafe(32)
+        self.notice: str | None = None
         super().__init__(("127.0.0.1", 0), FoundationHandler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
@@ -65,7 +74,10 @@ class FoundationHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # "no-referrer" makes Chromium and Firefox send "Origin: null" on form
+        # posts, which the origin check rightly refuses. "same-origin" keeps
+        # referrers off other sites while preserving the real Origin header.
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
@@ -125,7 +137,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
         if not self.allowed_host():
             self.respond(HTTPStatus.BAD_REQUEST)
             return
-        if self.path not in ("/quit", "/collection/demo"):
+        if self.path not in ("/quit", "/collection/demo", "/articles/manual-url"):
             self.respond(HTTPStatus.NOT_FOUND)
             return
         if (
@@ -137,6 +149,9 @@ class FoundationHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/collection/demo":
             self.post_rehearsal()
+            return
+        if self.path == "/articles/manual-url":
+            self.post_manual_url()
             return
         field = "csrf=" + self.server.csrf_key
         if self.headers.get_all("Content-Length") != [str(len(field))] or "Transfer-Encoding" in self.headers:
@@ -151,42 +166,66 @@ class FoundationHandler(BaseHTTPRequestHandler):
         finally:
             Thread(target=self.server.shutdown, daemon=True).start()
 
-    def post_rehearsal(self) -> None:
+    def read_form(self, names: set[str], max_length: int) -> dict[str, str] | None:
+        """Read one strictly formed urlencoded body, or respond with an error and return None."""
         lengths = self.headers.get_all("Content-Length") or []
         if (
             len(lengths) != 1
             or not lengths[0].isascii()
             or not lengths[0].isdigit()
-            or len(lengths[0]) > 3
+            or len(lengths[0]) > len(str(max_length))
+            or int(lengths[0]) > max_length
             or "Transfer-Encoding" in self.headers
         ):
             self.respond(HTTPStatus.BAD_REQUEST)
-            return
+            return None
         length = int(lengths[0])
         try:
             body = self.rfile.read(length)
             if len(body) != length:
                 raise ValueError("Incomplete form")
             fields = parse_qs(
-                body.decode("ascii"), strict_parsing=True, max_num_fields=4
+                body.decode("ascii"), keep_blank_values=True, strict_parsing=True,
+                max_num_fields=len(names), encoding="utf-8", errors="strict",
             )
-            if set(fields) != {"csrf", "action", "run", "page"}:
+            if set(fields) != names or any(len(values) != 1 for values in fields.values()):
                 raise ValueError("Invalid form")
-            csrf, action, run, page = (
-                fields[name][0] for name in ("csrf", "action", "run", "page")
+        except (ValueError, UnicodeError):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return None
+        form = {name: values[0] for name, values in fields.items()}
+        if not same_token(form["csrf"], self.server.csrf_key):
+            self.respond(HTTPStatus.FORBIDDEN)
+            return None
+        return form
+
+    def post_manual_url(self) -> None:
+        form = self.read_form({"csrf", "source", "url", "title"}, 8192)
+        if form is None:
+            return
+        try:
+            result = add_manual_url(self.server.database, form["source"], form["url"], form["title"] or None)
+        except sqlite3.Error:
+            self.respond(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                '<p>The link could not be saved.</p><p><a href="/#add-link">Return</a> and try again.</p>',
             )
-            if any(
-                not value.isascii() or not value.isdecimal() or len(value) > 18
-                for value in (run, page)
-            ):
-                raise ValueError("Invalid run")
-            run_id, checkpoint = int(run), int(page)
-        except ValueError:
+            return
+        self.server.notice = result.message
+        self.respond(HTTPStatus.SEE_OTHER, Location="/#add-link")
+
+    def post_rehearsal(self) -> None:
+        form = self.read_form({"csrf", "action", "run", "page"}, 999)
+        if form is None:
+            return
+        action, run, page = form["action"], form["run"], form["page"]
+        if any(
+            not value.isascii() or not value.isdecimal() or len(value) > 18
+            for value in (run, page)
+        ):
             self.respond(HTTPStatus.BAD_REQUEST)
             return
-        if not same_token(csrf, self.server.csrf_key):
-            self.respond(HTTPStatus.FORBIDDEN)
-            return
+        run_id, checkpoint = int(run), int(page)
 
         database = self.server.database
         try:
@@ -209,27 +248,38 @@ class FoundationHandler(BaseHTTPRequestHandler):
         self.respond(HTTPStatus.SEE_OTHER, Location="/#collection")
 
     def rehearsal_panel(self) -> str:
-        run = current_rehearsal(self.server.database)
-        if run is None:
+        detail = current_detail(self.server.database)
+        if detail is None:
             status = "<p>No test run yet.</p>"
             actions = (("start", "Start test run"),)
             run_id, checkpoint = 0, 0
         else:
+            run = detail.rehearsal
             run_id, checkpoint = run.run_id, run.checkpoint
+            again = (("start", "Start another test run"),)
             label, actions = {
                 "queued": (
                     "Ready for next page",
                     (("next", "Process next page"), ("pause", "Pause"), ("cancel", "Cancel")),
                 ),
+                "running": ("Processing a page", (("pause", "Pause"), ("cancel", "Cancel"))),
+                "retry_wait": (
+                    "Waiting to retry after a temporary problem",
+                    (("next", "Try now if the wait is over"), ("pause", "Pause"), ("cancel", "Cancel")),
+                ),
                 "paused": ("Paused", (("resume", "Resume"), ("cancel", "Cancel"))),
-                "complete": ("Test run complete", (("start", "Start another test run"),)),
-                "cancelled": ("Cancelled", (("start", "Start another test run"),)),
+                "complete": ("Test run complete", again),
+                "cancelled": ("Cancelled", again),
+                "failed": ("Stopped after a problem", (("retry", "Try again"),) + again),
+                "restricted": ("Stopped: permission needed", (("retry", "Check again"),) + again),
             }[run.state]
             status = (
-                f"<p><strong>{label}</strong></p>"
+                f"<p role='status'><strong>{label}</strong></p>"
                 f"<p>Pages processed {checkpoint} · Candidate URLs {run.candidates} · "
                 f"Discovery records {run.observations}</p>"
             )
+            if detail.error_detail:
+                status += f"<p>{escape(detail.error_detail)}</p>"
         buttons = "".join(
             f'<button type="submit" name="action" value="{action}">{label}</button>'
             for action, label in actions
@@ -245,6 +295,57 @@ class FoundationHandler(BaseHTTPRequestHandler):
 {buttons}
 </form></section>"""
 
+    def manual_link_panel(self) -> str:
+        with closing(connect(self.server.database)) as connection:
+            sources = connection.execute(
+                "SELECT slug, display_name FROM sources ORDER BY kind, display_name"
+            ).fetchall()
+        options = "".join(
+            f'<option value="{escape(slug)}">{escape(name)}</option>' for slug, name in sources
+        )
+        notice = getattr(self.server, "notice", None)
+        self.server.notice = None
+        message = f"<p role='status'><strong>{escape(notice)}</strong></p>" if notice else ""
+        return f"""<section id="add-link" aria-labelledby="add-link-title">
+<h2 id="add-link-title">Add an article link</h2>
+<p>Links are saved only for sources whose permission guidance allows it. Saving a link does not download the article.</p>
+{message}
+<form action="/articles/manual-url" method="post">
+<input type="hidden" name="csrf" value="{self.server.csrf_key}">
+<p><label for="link-source">Source</label><br><select id="link-source" name="source">{options}</select></p>
+<p><label for="link-url">Web address</label><br><input id="link-url" name="url" type="url" required size="50" maxlength="2048"></p>
+<p><label for="link-title">Title (optional)</label><br><input id="link-title" name="title" size="50" maxlength="500"></p>
+<button type="submit">Save link</button>
+</form></section>"""
+
+    def sources_panel(self) -> str:
+        with closing(connect(self.server.database)) as connection:
+            summary = permission_summary(connection)
+        coverage = route_status_counts(coverage_matrix(self.server.database, datetime.now(UTC).date()))
+        rows = []
+        for slug, name, key, description, network, states in summary:
+            values = set(states.get(operation, "unknown") for operation in OPERATIONS)
+            permission = PERMISSION_LABELS["permitted"] if values == {"permitted"} else (
+                PERMISSION_LABELS["denied"] if "denied" in values else PERMISSION_LABELS["unknown"]
+            )
+            months = coverage.get((slug, key))
+            progress = (
+                "; ".join(f"{STATUS_LABELS[status]}: {count} months" for status, count in sorted(months.items()))
+                if months else ("Sample only, not counted" if slug == "synthetic" else "Not a discovery route")
+            )
+            rows.append(
+                f"<tr><td>{escape(name)}</td><td>{escape(description)}</td>"
+                f"<td>{'Internet' if network == 'public_internet' else 'Offline'}</td>"
+                f"<td>{permission}</td><td>{escape(progress)}</td></tr>"
+            )
+        return f"""<section id="sources-routes" aria-labelledby="routes-title">
+<h2 id="routes-title">Sources, permissions and coverage</h2>
+<p>Internet routes stay off in this build until route-specific guidance is recorded.</p>
+<table><thead><tr><th scope="col">Source</th><th scope="col">Route</th><th scope="col">Access</th>
+<th scope="col">Permission</th><th scope="col">Study months searched</th></tr></thead>
+<tbody>{"".join(rows)}</tbody></table>
+<p>{escape(LIMITATION)}</p></section>"""
+
     def home(self) -> str:
         outlets, (collection_id, headline) = read_foundation(self.server.database)
         outlet_list = "".join(f"<li>{escape(outlet)}</li>" for outlet in outlets)
@@ -256,6 +357,8 @@ class FoundationHandler(BaseHTTPRequestHandler):
 body {{ background:#f7f6f2;color:#253a32;font:1.05rem/1.6 system-ui,sans-serif;margin:0 }}
 main {{ max-width:42rem;margin:clamp(2rem,8vw,6rem) auto;padding:0 1.5rem }}
 section {{ border-block:1px solid #a3afa8;padding:1rem 0;margin:2rem 0 }}
+table {{ border-collapse:collapse;font-size:.92rem }} th, td {{ border-bottom:1px solid #a3afa8;padding:.3rem .5rem;text-align:left;vertical-align:top }}
+input, select {{ font:inherit }}
 button {{ background:#35594c;color:white;font:inherit;padding:.55rem 1rem;border:0;border-radius:.3rem;margin:0 .5rem .5rem 0 }}
 :focus-visible {{ outline:3px solid #253a32;outline-offset:4px }}
 </style></head><body><main>
@@ -265,6 +368,8 @@ button {{ background:#35594c;color:white;font:inherit;padding:.55rem 1rem;border
 <section aria-labelledby="sources"><h2 id="sources">Study sources</h2><ul>{outlet_list}</ul>
 <p><strong>Test record</strong> {escape(collection_id)} · {escape(headline)}</p></section>
 {self.rehearsal_panel()}
+{self.manual_link_panel()}
+{self.sources_panel()}
 <form action="/quit" method="post"><input type="hidden" name="csrf" value="{self.server.csrf_key}">
 <button type="submit">Quit Research Collector</button></form>
 <p>Closing this tab leaves the app running.</p>

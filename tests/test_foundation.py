@@ -44,7 +44,7 @@ class FoundationTest(unittest.TestCase):
         self.assertEqual(outlets, ["CBC News", "CTV News", "Global News"])
         self.assertEqual(article, ("DEMO-000001", "Synthetic sample article"))
         with closing(connect(self.database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(
@@ -100,7 +100,7 @@ class FoundationTest(unittest.TestCase):
         self.assertIn("Synthetic sample article", response)
         self.assertIn("DEMO-000001", response)
         self.assertIn("Cache-Control: no-store", response)
-        self.assertIn("Referrer-Policy: no-referrer", response)
+        self.assertIn("Referrer-Policy: same-origin", response)
         self.assertIn("Content-Security-Policy:", response)
 
     def test_rejects_wrong_host_and_unauthenticated_requests(self):
@@ -108,6 +108,10 @@ class FoundationTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/")[0], HTTPStatus.FORBIDDEN)
         self.assertEqual(self.request("GET", "/open?key=wrong")[0], HTTPStatus.FORBIDDEN)
         self.assertEqual(self.request("GET", "/open?key=%C3%A9")[0], HTTPStatus.FORBIDDEN)
+
+    def test_null_origin_is_refused(self):
+        initialize(self.database)
+        self.assertEqual(self.collection_post("start", 0, 0, Origin="null")[0], HTTPStatus.FORBIDDEN)
 
     def test_quit_checks_origin_session_and_csrf(self):
         headers = {
@@ -202,15 +206,69 @@ class FoundationTest(unittest.TestCase):
         process_page(self.database, run.run_id, 0)
         self.assertEqual(current_rehearsal(self.database).observations, 2)
 
+    def manual_link_post(self, source, url, title="", **overrides):
+        body = urlencode({"csrf": "csrf-token", "source": source, "url": url, "title": title})
+        return self.request(
+            "POST", "/articles/manual-url",
+            headers={
+                "Cookie": "rc_test=session",
+                "Origin": self.server.origin,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Content-Length": str(len(body)),
+                **overrides,
+            },
+            body=body,
+        )
+
+    def test_manual_link_form_reports_blocked_and_saved_links(self):
+        initialize(self.database)
+        self.server.notice = None
+        status, _ = self.manual_link_post("global", "https://globalnews.ca/news/1/story/")
+        self.assertEqual(status, HTTPStatus.SEE_OTHER)
+        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        self.assertIn("Saving links for Global News is waiting for permission guidance", page)
+        self.manual_link_post("synthetic", "https://examples.invalid/story/é", "Café story")
+        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        self.assertIn("Saved as ART-000001", page)
+        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        self.assertNotIn("Saved as ART-000001", page)  # notices show once
+
+    def test_manual_link_form_rejects_bad_requests(self):
+        initialize(self.database)
+        self.server.notice = None
+        self.assertEqual(self.manual_link_post("synthetic", "https://examples.invalid/a", Origin="http://x.invalid")[0],
+                         HTTPStatus.FORBIDDEN)
+        self.assertEqual(self.manual_link_post("synthetic", "https://examples.invalid/a", **{"Content-Length": "9999"})[0],
+                         HTTPStatus.BAD_REQUEST)
+        body = urlencode({"csrf": "wrong", "source": "synthetic", "url": "https://examples.invalid/a", "title": ""})
+        status, _ = self.request("POST", "/articles/manual-url", headers={
+            "Cookie": "rc_test=session", "Origin": self.server.origin,
+            "Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(body))}, body=body)
+        self.assertEqual(status, HTTPStatus.FORBIDDEN)
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM articles WHERE origin = 'manual_url'").fetchone()[0], 0)
+
+    def test_home_shows_routes_permissions_and_coverage_limitation(self):
+        initialize(self.database)
+        self.server.notice = None
+        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        self.assertIn("Sources, permissions and coverage", page)
+        self.assertIn("Waiting for guidance", page)
+        self.assertIn("Not run:", page)
+        self.assertIn("does not show that every article", page)
+        self.assertNotIn("Sample source", page.split("Study sources")[1].split("</section>")[0])
+
     def test_v1_upgrade_keeps_foundation_records(self):
         with closing(connect(self.database)) as connection, connection:
             install_foundation(connection)
             connection.execute("PRAGMA user_version = 1")
-        original = read_foundation(self.database)
-        initialize(self.database)
-        self.assertEqual(read_foundation(self.database), original)
         with closing(connect(self.database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            outlets = [row[0] for row in connection.execute("SELECT display_name FROM sources ORDER BY 1")]
+            article = connection.execute("SELECT collection_id, headline FROM articles").fetchone()
+        initialize(self.database)
+        self.assertEqual(read_foundation(self.database), (outlets, article))
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertIsNone(current_rehearsal(self.database))
 
