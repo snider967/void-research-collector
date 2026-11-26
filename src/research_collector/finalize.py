@@ -30,7 +30,7 @@ from .office import ZIP_TIME, stamp, to_csv
 from .permissions import decide, route_by_id
 from .reports import COUNTING_VERSION, current_totals, local_today, outlet_docx, period, record_export, research_log
 from .research.assessment import latest_config
-from .research.screening import effective
+from .research.screening import effective_all
 from .research.workspace import QUEUES
 
 PENDING = ("initial", "initial_deferred", "fulltext", "fulltext_deferred")
@@ -132,13 +132,14 @@ class Member:
 
 def _members(connection) -> list[Member]:
     members = []
+    decisions = effective_all(connection)
     for article_id, slug, research_id in connection.execute(
         """SELECT a.id, a.source_slug, r.research_id FROM articles AS a
            JOIN sources AS s ON s.slug = a.source_slug JOIN research_ids AS r ON r.article_id = a.id
            WHERE a.project_id = 1 AND s.kind = 'publisher' ORDER BY r.research_id"""
     ).fetchall():
-        fulltext = effective(connection, article_id, "fulltext")
-        initial = effective(connection, article_id, "initial")
+        fulltext = decisions.get((article_id, "fulltext"))
+        initial = decisions.get((article_id, "initial"))
         if not (fulltext and fulltext.action == "include" and initial and initial.action == "include"):
             continue
         body, sha = connection.execute(

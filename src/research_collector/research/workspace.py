@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 
 from ..database import connect
-from .screening import effective
+from .screening import effective, effective_all
 
 QUEUES = {
     "initial": "Initial screening",
@@ -110,24 +110,28 @@ def _latest_assessment(connection, article_id):
 
 
 def queue_rows(database: Path) -> list[QueueRow]:
-    rows = []
+    """Every article's queue, from a fixed number of queries whatever the collection size."""
     with closing(connect(database)) as connection:
-        for article_id, cid, outlet, headline, published in connection.execute(
+        articles = connection.execute(
             """SELECT article.id, article.collection_id, source.display_name, article.headline,
                       article.published_date
                FROM articles AS article JOIN sources AS source ON source.slug = article.source_slug
                WHERE article.project_id = 1 AND article.origin != 'foundation_demo' ORDER BY article.id"""
-        ).fetchall():
-            assessment = _latest_assessment(connection, article_id)
-            initial = effective(connection, article_id, "initial")
-            fulltext = effective(connection, article_id, "fulltext")
-            research = connection.execute(
-                "SELECT research_id FROM research_ids WHERE article_id = ?", (article_id,)
-            ).fetchone()
-            rows.append(QueueRow(
-                cid, outlet, headline, published, assessment[2] if assessment else None,
-                _queue(assessment is not None, initial, fulltext), research[0] if research else None,
-            ))
+        ).fetchall()
+        statuses = dict(connection.execute(
+            """SELECT assessment.article_id, assessment.automated_status FROM assessments AS assessment
+               JOIN (SELECT article_id, MAX(id) AS id FROM assessments GROUP BY article_id) AS latest
+                 ON latest.id = assessment.id"""
+        ).fetchall())
+        decisions = effective_all(connection)
+        research = dict(connection.execute("SELECT article_id, research_id FROM research_ids").fetchall())
+    rows = []
+    for article_id, cid, outlet, headline, published in articles:
+        initial, fulltext = decisions.get((article_id, "initial")), decisions.get((article_id, "fulltext"))
+        rows.append(QueueRow(
+            cid, outlet, headline, published, statuses.get(article_id),
+            _queue(article_id in statuses, initial, fulltext), research.get(article_id),
+        ))
     return rows
 
 

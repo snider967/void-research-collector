@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -308,7 +308,7 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version == SCHEMA_VERSION:
                     return
-                if version not in (0, 1, 2, 3, 4, 5):
+                if version not in (0, 1, 2, 3, 4, 5, 6):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
                 if version == 0:
                     install_foundation(connection)
@@ -321,7 +321,9 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                     upgrade_to_v4(connection)
                 if version <= 4:
                     upgrade_to_v5(connection)
-                upgrade_to_v6(connection)
+                if version <= 5:
+                    upgrade_to_v6(connection)
+                upgrade_to_v7(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -688,4 +690,21 @@ SCHEMA_V6 = (
 
 def upgrade_to_v6(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA_V6:
+        connection.execute(statement)
+
+
+# Schema 7 adds indexes only, for page speed at study scale. No table or
+# stored value changes, so every result is the same as under schema 6.
+SCHEMA_V7 = (
+    "CREATE INDEX screening_events_article ON screening_events (article_id, stage, id)",
+    "CREATE INDEX screening_notes_article ON screening_notes (article_id, id)",
+    "CREATE INDEX assessments_article ON assessments (article_id, id)",
+    "CREATE INDEX keyword_matches_assessment ON keyword_matches (assessment_id)",
+    "CREATE INDEX keyword_matches_term ON keyword_matches (term, assessment_id)",
+    "CREATE INDEX duplicate_members_group ON duplicate_members (group_id)",
+)
+
+
+def upgrade_to_v7(connection: sqlite3.Connection) -> None:
+    for statement in SCHEMA_V7:
         connection.execute(statement)
