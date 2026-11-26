@@ -13,17 +13,36 @@ from html import escape
 from . import __version__
 
 NAV = (
-    ("overview", "/", "Overview",
-     '<path d="M3 10.5 10 4l7 6.5V17a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1z"/>'),
-    ("collect", "/collect", "Collect",
-     '<path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-2"/>'),
-    ("screen", "/screen", "Screen",
-     '<path d="M4 4h12v12H4z"/><path d="m7 10 2 2 4-4"/>'),
-    ("reference", "/reference", "Reference list",
-     '<path d="M6 3h6l3 3v11H6z"/><path d="M8.5 9.5h4M8.5 12.5h4"/>'),
-    ("sources", "/sources", "Sources",
-     '<circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2.2 2 2.2 12 0 14M10 3c-2.2 2-2.2 12 0 14"/>'),
+    ("Research", (
+        ("overview", "/", "Overview",
+         '<path d="M3 10.5 10 4l7 6.5V17a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1z"/>'),
+        ("collect", "/collect", "Collect",
+         '<path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-2"/>'),
+        ("screen", "/screen", "Screen",
+         '<path d="M4 4h12v12H4z"/><path d="m7 10 2 2 4-4"/>'),
+        ("duplicates", "/duplicates", "Duplicates",
+         '<rect x="3" y="6" width="9" height="11" rx="1.5"/><path d="M8 3h7.5A1.5 1.5 0 0 1 17 4.5V14"/>'),
+        ("library", "/library", "Library",
+         '<path d="M4 3v14M8 3v14M12 4l4 13"/>'),
+    )),
+    ("Study", (
+        ("reports", "/reports", "Reports",
+         '<path d="M5 17V9M10 17V4M15 17v-6"/>'),
+        ("reference", "/reference", "Reference list",
+         '<path d="M6 3h6l3 3v11H6z"/><path d="M8.5 9.5h4M8.5 12.5h4"/>'),
+        ("sources", "/sources", "Sources",
+         '<circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2.2 2 2.2 12 0 14M10 3c-2.2 2-2.2 12 0 14"/>'),
+    )),
+    ("App", (
+        ("backups", "/backups", "Backups",
+         '<path d="M4 6h12v10H4z"/><path d="M7 3h6v3H7zM8 11h4"/>'),
+        ("settings", "/settings", "Settings",
+         '<circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/>'),
+        ("help", "/help", "Help",
+         '<circle cx="10" cy="10" r="7"/><path d="M8 8a2 2 0 1 1 2.8 1.8c-.5.3-.8.7-.8 1.2v.5M10 14v.1"/>'),
+    )),
 )
+NAV_ITEMS = tuple(item for _, items in NAV for item in items)
 
 STYLE = """
 :root{color-scheme:light dark;
@@ -49,16 +68,19 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .skip:focus{left:8px}
 .app{display:grid;grid-template-columns:232px 1fr;min-height:100vh}
 .sidebar{background:var(--sidebar);border-right:1px solid var(--hairline);padding:20px 12px;display:flex;
-flex-direction:column;gap:4px;position:sticky;top:0;height:100vh}
+flex-direction:column;gap:4px;position:sticky;top:0;height:100vh;overflow-y:auto}
 .brand{display:flex;align-items:center;gap:10px;padding:2px 10px 18px;font-weight:650;font-size:15px}
 .brand-mark{width:28px;height:28px;border-radius:7px;background:var(--accent);
 display:grid;place-items:center;color:var(--on-accent);font-size:13px;font-weight:700;letter-spacing:-.02em}
+.nav{display:flex;flex-direction:column;gap:1px}
 .nav a{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;color:var(--text);
 font-size:14px;font-weight:500}
 .nav a:hover{background:var(--hairline);text-decoration:none}
 .nav a[aria-current=page]{background:var(--accent);color:var(--on-accent)}
 .nav svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;
 stroke-linejoin:round;opacity:.85}
+.nav-group{margin:14px 10px 4px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.nav-group:first-child{margin-top:0}
 .nav .count{margin-left:auto;font-size:12px;font-weight:600;background:var(--hairline);border-radius:10px;
 padding:0 7px;line-height:18px}
 .nav a[aria-current=page] .count{background:rgba(255,255,255,.25)}
@@ -101,7 +123,7 @@ button.success{background:var(--ok);color:var(--on-accent)}button.success:hover{
 .button.disabled{opacity:.45;pointer-events:none}
 label{display:block;font-size:13px;font-weight:600;margin-bottom:4px}
 label br,label+br{display:none}
-input[type=text],input[type=url],input[type=date],input:not([type]),select,textarea{font:inherit;font-size:14px;
+input[type=text],input[type=url],input[type=date],input[type=search],input[type=time],input:not([type]),select,textarea{font:inherit;font-size:14px;
 color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:7px 10px;
 width:100%;max-width:560px}
 textarea{resize:vertical;min-height:84px}
@@ -110,6 +132,9 @@ input[type=file]{font-size:13.5px}
 input[type=file]::file-selector-button{font:inherit;font-size:13.5px;border:1px solid var(--border);
 background:var(--surface-2);color:var(--text);border-radius:7px;padding:5px 12px;margin-right:10px;cursor:pointer}
 form p{margin:0 0 14px}
+form.inline{display:inline-block;margin:0}
+td form.inline button{white-space:nowrap}
+button:disabled{opacity:.45;cursor:not-allowed}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
 .row>*{flex:1 1 180px}
 .table-wrap{overflow-x:auto;border:1px solid var(--hairline);border-radius:10px;margin:12px 0}
@@ -177,9 +202,28 @@ mark.review{outline:1.5px dashed var(--warn);outline-offset:0}
 .jump{display:none;margin-left:auto}
 @media (max-width:1120px){.split{grid-template-columns:1fr}.jump{display:inline}}
 @media (max-width:760px){.app{grid-template-columns:1fr}.sidebar{position:static;height:auto;flex-direction:row;
-flex-wrap:wrap;align-items:center;padding:10px}.brand{padding:0 8px 0 4px}.nav{display:flex;flex-wrap:wrap;gap:2px}
-.sidebar-foot{margin:0 0 0 auto;border:0;padding:0}.sidebar-foot p,.env{display:none}main{padding:20px 16px 48px}
+flex-wrap:wrap;align-items:center;padding:10px}.brand{padding:0 8px 0 4px}.nav{display:flex;flex-direction:row;flex-wrap:wrap;gap:2px}
+.nav-group{display:none}.sidebar-foot{margin:0 0 0 auto;border:0;padding:0}.sidebar-foot p,.env{display:none}main{padding:20px 16px 48px}
 .reader{padding:18px}}
+.steps{counter-reset:step;list-style:none;padding:0;margin:0}
+.steps li{counter-increment:step;display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--hairline)}
+.steps li:last-child{border-bottom:0}
+.steps li::before{content:counter(step);flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;
+font-size:12px;font-weight:700;background:var(--surface-2);border:1px solid var(--border);color:var(--muted)}
+.steps li.done::before{content:"✓";background:var(--ok-soft);color:var(--ok);border-color:transparent}
+.steps li.done .what{color:var(--muted)}
+.checks li{display:flex;gap:10px;align-items:flex-start}
+.diff{font:14px/1.6 "New York",Charter,Georgia,serif;max-width:76ch}
+.diff p{margin:0 0 .8em}
+ins{background:var(--ok-soft);color:inherit;text-decoration:none;border-bottom:2px solid var(--ok)}
+del{background:var(--bad-soft);color:inherit;text-decoration:line-through}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:900px){.pair{grid-template-columns:1fr}}
+.excerpt{font:14px/1.6 "New York",Charter,Georgia,serif;background:var(--surface-2);border-radius:8px;padding:10px 12px;margin:6px 0}
+.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
+.filters p{margin:0}
+kbd{font:12px ui-monospace,"SF Mono",Menlo,monospace;border:1px solid var(--border);border-bottom-width:2px;border-radius:5px;padding:0 5px;background:var(--surface-2)}
+.help h3{border-top:0;padding-top:0}
 @media (prefers-reduced-motion:no-preference){a,button,.button{transition:background-color .12s,border-color .12s}}
 """
 
@@ -198,11 +242,14 @@ def page(
 ) -> str:
     counts = counts or {}
     nav = "".join(
-        f'<a href="{href}"{" aria-current=page" if key == active else ""}>'
-        f'<svg viewBox="0 0 20 20" aria-hidden="true">{icon}</svg>{escape(label)}'
-        + (f'<span class="count" aria-label="{counts[key]} waiting">{counts[key]}</span>' if counts.get(key) else "")
-        + "</a>"
-        for key, href, label, icon in NAV
+        f'<p class="nav-group" aria-hidden="true">{escape(group)}</p>' + "".join(
+            f'<a href="{href}"{" aria-current=page" if key == active else ""}>'
+            f'<svg viewBox="0 0 20 20" aria-hidden="true">{icon}</svg>{escape(label)}'
+            + (f'<span class="count" aria-label="{counts[key]} waiting">{counts[key]}</span>' if counts.get(key) else "")
+            + "</a>"
+            for key, href, label, icon in items
+        )
+        for group, items in NAV
     )
     head = (
         f'<div class="page-head"><div>{f"<div class=crumbs>{crumbs}</div>" if crumbs else ""}'
@@ -228,3 +275,33 @@ def page(
 </aside>
 <main id="content">{head}{body}</main>
 </div></body></html>"""
+
+
+ERROR_TEXT = {
+    400: ("The request could not be read", "The app did not understand what the page sent. Nothing was changed."),
+    403: ("Open this page from the Research Collector app", "Open Research Collector from Applications to get a fresh "
+          "window. If you just restarted the app, old tabs no longer work. Nothing was changed."),
+    404: ("Page not found", "The page or item does not exist. It may have been a mistyped address or an old link."),
+    413: ("The file is too large", "Split the file into smaller files and try again. Nothing was changed."),
+    500: ("Something went wrong", "The app hit an unexpected problem. Your saved work is safe: changes are only saved "
+          "when they finish. Go back and try again. If it keeps happening, note the time and what you did, and tell Vivian."),
+    503: ("That did not finish", "The app could not complete this just now. Nothing was changed. Try again in a moment."),
+}
+
+
+def error_page(status: int, detail: str, csrf: str | None) -> str:
+    """A full page for an error, so a failure never shows a bare fragment.
+    Without a session (csrf is None) it shows no navigation and no data."""
+    title, text = ERROR_TEXT.get(status, ERROR_TEXT[400] if status < 500 else ERROR_TEXT[500])
+    more = f"<div>{detail}</div>" if detail else ""
+    if csrf is None:
+        return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{escape(title)} · Research Collector</title>
+<style>{STYLE}</style></head><body><main id="content" style="margin:0 auto"><section role="alert" id="error"
+style="background:var(--surface);color:var(--text)"><h1 style="font-size:22px;margin:0 0 8px">{escape(title)}</h1>
+<p>{escape(text)}</p><p class="muted small">Error code {status}.</p></section></main></body></html>"""
+    body = f"""<section role="alert" id="error" style="background:var(--surface);color:var(--text)">
+<p style="color:var(--text)">{escape(text)}</p>{more}
+<p><a class="button" href="/">Go to the Overview</a> <a class="button secondary" href="/help#h-recover">Help with problems</a></p>
+<p class="muted small">Error code {status}.</p></section>"""
+    return page(title=title, active="", csrf=csrf, body=body)

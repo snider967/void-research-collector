@@ -1,0 +1,218 @@
+"""Research log, Word and Excel files, reconciliation, snapshots, corpus export and the schedule.
+
+Every article is invented. Publisher-labelled articles use test-only permission
+records inside a temporary database, so no real permission is implied.
+"""
+
+from contextlib import closing
+import csv
+from datetime import UTC, date, datetime, timedelta
+import io
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+import xml.dom.minidom
+import zipfile
+
+from research_collector.articles import add_manual_url, import_manual_text
+from research_collector.backup import create_backup
+from research_collector.database import connect, initialize
+from research_collector.finalize import (
+    FinalizeError, can_finalize, corpus_export, create_snapshot, final_checks, snapshot_docx, snapshot_outlets,
+)
+from research_collector.office import safe_cell, to_csv, to_docx, to_xlsx
+from research_collector.permissions import find_route, record_permission
+from research_collector.reports import current_docx, current_totals, log_csv, log_xlsx, research_log
+from research_collector.research import counting
+from research_collector.research.assessment import assess_all, set_publication_date
+from research_collector.research.screening import record_decision
+from research_collector.schedule import last_due, passes, run_pass, set_setting, settings, status, tick
+
+TEXT = ("Transgender students and their teachers met with the school board in Moncton on Tuesday. "
+        "The province said the change would take effect this fall, and parents asked for more information. ")
+
+
+def allow_text(database, slug, *operations):
+    with closing(connect(database)) as connection, connection:
+        route = find_route(connection, slug, "manual-entry")
+        for operation in operations:
+            record_permission(connection, route, operation, "permitted", "test only", "synthetic test")
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Path(directory.name) / "research.sqlite3"
+        initialize(self.database)
+        allow_text(self.database, "cbc", "text_retention")
+        allow_text(self.database, "ctv", "text_retention", "export")
+        self.serial = 0
+
+    def article(self, slug="cbc", text=TEXT * 3, include=True, headline="Invented story"):
+        self.serial += 1
+        host = {"cbc": "https://www.cbc.ca/news/canada/new-brunswick/x-1.", "ctv": "https://atlantic.ctvnews.ca/x-",
+                "synthetic": "https://examples.invalid/r/"}[slug]
+        cid = add_manual_url(self.database, slug, f"{host}{self.serial}", headline).collection_id
+        self.assertEqual(import_manual_text(self.database, cid, text, True).status, "added")
+        set_publication_date(self.database, cid, date(2024, 5, self.serial))
+        assess_all(self.database)
+        if include:
+            record_decision(self.database, cid, "initial", "include")
+            self.assertEqual(record_decision(self.database, cid, "fulltext", "include").status, "recorded")
+        return cid
+
+    def test_totals_reconcile_and_samples_never_count(self):
+        self.article("cbc")
+        self.article("ctv", TEXT * 2)
+        self.article("synthetic")
+        excluded = self.article("cbc", include=False)
+        record_decision(self.database, excluded, "initial", "exclude", "not_nb_focus")
+        totals = current_totals(self.database)
+        self.assertTrue(totals.reconciled)
+        self.assertEqual(totals.problems, [])
+        self.assertEqual({name: (a, w) for name, a, w in totals.outlets}, {
+            "CBC News": (1, counting.count_words(TEXT * 3)), "CTV News": (1, counting.count_words(TEXT * 2)),
+            "Global News": (0, 0)})
+        self.assertEqual(totals.samples_included, 1)
+        log = research_log(self.database)
+        self.assertEqual(len(log), 4)
+        self.assertEqual([row.research_id for row in log if row.research_id], ["NB-000001", "NB-000002", "NB-000003"])
+        self.assertEqual(log[3].initial_reason, "No New Brunswick focus")
+
+    def test_csv_guards_against_formulas_and_round_trips(self):
+        self.article("cbc", headline="=HYPERLINK(\"x\") story")
+        rows = list(csv.reader(io.StringIO(log_csv(self.database).decode("utf-8-sig"))))
+        self.assertEqual(rows[0][0], "Collection ID")
+        self.assertEqual(rows[1][4], "'=HYPERLINK(\"x\") story")
+        self.assertEqual(safe_cell("@x"), "'@x")
+        self.assertEqual(safe_cell("plain"), "plain")
+        self.assertEqual(to_csv(["a"], [[-5]]).decode("utf-8-sig"), "a\r\n-5\r\n")  # numbers stay numbers
+
+    def test_xlsx_and_docx_are_well_formed_and_hold_the_totals(self):
+        self.article("cbc")
+        workbook = zipfile.ZipFile(io.BytesIO(log_xlsx(self.database)))
+        for name in workbook.namelist():
+            xml.dom.minidom.parseString(workbook.read(name))
+        sheets = workbook.read("xl/workbook.xml").decode()
+        for title in ("All articles", "Included", "Excluded", "Totals", "About"):
+            self.assertIn(f'name="{title}"', sheets)
+        self.assertIn("PRELIMINARY", workbook.read("xl/worksheets/sheet5.xml").decode())
+        document = zipfile.ZipFile(io.BytesIO(current_docx(self.database)))
+        body = document.read("word/document.xml").decode()
+        xml.dom.minidom.parseString(body)
+        self.assertIn("PRELIMINARY", body)
+        self.assertIn(">CBC<", body)
+        self.assertIn(f">{counting.count_words(TEXT * 3):,}<", body)
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT format, label FROM export_history ORDER BY id").fetchall(),
+                             [("research-log.xlsx", "preliminary"), ("outlet-table.docx", "preliminary")])
+
+    def test_office_writers_with_awkward_text(self):
+        payload = to_xlsx([("A/B: sheet [1]", [["h"], ["bad \x01 char & <tag>"], [3]], None)])
+        archive = zipfile.ZipFile(io.BytesIO(payload))
+        sheet = archive.read("xl/worksheets/sheet1.xml").decode()
+        xml.dom.minidom.parseString(sheet)
+        self.assertIn("bad  char &amp; &lt;tag&gt;", sheet)
+        self.assertIn("<v>3</v>", sheet)
+        docx = zipfile.ZipFile(io.BytesIO(to_docx("T", ["p"], ["x"], [["<y>"]], [])))
+        xml.dom.minidom.parseString(docx.read("word/document.xml"))
+
+    def test_checks_read_the_data_and_block_a_final_snapshot(self):
+        cid = self.article("cbc")
+        pending = self.article("cbc", include=False)
+        before_end = final_checks(self.database, today=date(2026, 11, 26))
+        state = {c.key: c.ok for c in before_end}
+        self.assertEqual(state, {"period": False, "collection": False, "checked": True, "screening": False,
+                                 "duplicates": True, "unavailable": True, "reconciliation": True, "backup": False})
+        with self.assertRaisesRegex(FinalizeError, "study period has ended"):
+            create_snapshot(self.database, "final", "x" * 30, today=date(2026, 11, 26))
+        record_decision(self.database, pending, "initial", "exclude", "not_nb_focus")
+        create_backup(self.database)
+        after_end = final_checks(self.database, today=date(2027, 1, 5))
+        ok, reasons = can_finalize(after_end, "")
+        self.assertFalse(ok)
+        self.assertIn("acknowledgement", reasons[-1])
+        snapshot_id = create_snapshot(self.database, "final", "Coverage limits: publisher routes were off.",
+                                      today=date(2027, 1, 5))
+        self.assertEqual(snapshot_outlets(self.database, snapshot_id)[0][:2], ("CBC News", 1))
+        body = zipfile.ZipFile(io.BytesIO(snapshot_docx(self.database, snapshot_id))).read("word/document.xml").decode()
+        self.assertIn("FINAL", body)
+        # Snapshots never change: later decisions do not alter this one.
+        record_decision(self.database, cid, "fulltext", "exclude", "other", "Test change")
+        self.assertEqual(snapshot_outlets(self.database, snapshot_id)[0][:2], ("CBC News", 1))
+        with closing(connect(self.database)) as connection, self.assertRaises(Exception):
+            connection.execute("UPDATE corpus_snapshots SET article_total = 9")
+
+    def test_preliminary_snapshot_any_time_and_corpus_export_obeys_permissions(self):
+        self.article("cbc")  # text kept, export not permitted
+        self.article("ctv")  # text kept and export permitted
+        snapshot_id = create_snapshot(self.database, "preliminary", today=date(2026, 11, 26))
+        payload, exported, restricted = corpus_export(self.database, snapshot_id)
+        self.assertEqual((exported, restricted), (1, 1))
+        archive = zipfile.ZipFile(io.BytesIO(payload))
+        names = sorted(name.split("/", 1)[1] for name in archive.namelist())
+        self.assertEqual(names, ["NB-000002.txt", "README.txt", "metadata.csv"])
+        meta = archive.read(f"corpus-snapshot-{snapshot_id}/metadata.csv").decode("utf-8-sig")
+        self.assertIn("No: export not permitted for this route", meta)
+        self.assertIn("PRELIMINARY", archive.read(f"corpus-snapshot-{snapshot_id}/README.txt").decode())
+
+
+class ScheduleTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Path(directory.name) / "research.sqlite3"
+        initialize(self.database)
+
+    def test_manual_is_the_default_and_nothing_runs(self):
+        self.assertEqual(settings(self.database)["schedule"], "manual")
+        self.assertIsNone(tick(self.database, datetime(2026, 11, 26, 15, tzinfo=UTC)))
+        self.assertEqual(passes(self.database), [])
+
+    def test_missed_pass_catches_up_once_on_launch(self):
+        enabled = datetime(2026, 11, 20, 8, tzinfo=UTC)
+        set_setting(self.database, "schedule_time", "09:00", enabled)
+        set_setting(self.database, "schedule", "daily", enabled)
+        later = datetime(2026, 11, 26, 18, tzinfo=UTC)  # several days later
+        self.assertIsNotNone(status(self.database, later).missed)
+        result = tick(self.database, later, launch=True)
+        self.assertEqual((result.trigger, result.outcome), ("catch_up", "complete"))
+        self.assertIn("No decisions were made.", result.summary)
+        # Only one catch-up, however many days were missed.
+        self.assertIsNone(tick(self.database, later + timedelta(minutes=1)))
+        self.assertEqual(len(passes(self.database)), 1)
+
+    def test_due_while_open_runs_as_scheduled(self):
+        enabled = datetime(2026, 11, 20, 8, tzinfo=UTC)
+        set_setting(self.database, "schedule", "daily", enabled)
+        due = last_due(datetime(2026, 11, 26, 18, tzinfo=UTC), "09:00")
+        result = tick(self.database, due + timedelta(seconds=30))
+        self.assertEqual(result.trigger, "scheduled")
+
+    def test_turned_on_after_the_time_waits_for_tomorrow(self):
+        now = datetime(2026, 11, 26, 18, tzinfo=UTC)
+        set_setting(self.database, "schedule", "daily", now)
+        self.assertIsNone(status(self.database, now + timedelta(minutes=1)).missed)
+
+    def test_invalid_settings_are_refused(self):
+        for key, value in (("schedule", "hourly"), ("schedule_time", "25:00"), ("nope", "x")):
+            with self.assertRaises(ValueError):
+                set_setting(self.database, key, value)
+
+    def test_daily_backup_runs_with_the_tick(self):
+        tick(self.database, datetime(2026, 11, 26, 15, tzinfo=UTC))
+        from research_collector.backup import list_backups
+
+        self.assertEqual([b.kind for b in list_backups(self.database)], ["daily"])
+        set_setting(self.database, "auto_backup", "off")
+        tick(self.database, datetime(2026, 11, 27, 15, tzinfo=UTC))
+        self.assertEqual(len(list_backups(self.database)), 1)
+
+    def test_manual_pass(self):
+        result = run_pass(self.database, "manual")
+        self.assertEqual(result.outcome, "complete")
+
+
+if __name__ == "__main__":
+    unittest.main()

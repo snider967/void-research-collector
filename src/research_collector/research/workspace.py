@@ -85,6 +85,8 @@ class ArticleView:
     research_id: str | None = None
     history: list[tuple[str, str, str, str | None, str | None]] = field(default_factory=list)
     queue: str = "to_check"
+    revisions: list[tuple[int, str, str, str]] = field(default_factory=list)  # revision, saved at, completeness, origin
+    included_revision: int | None = None
 
 
 def _queue(assessed: bool, initial, fulltext) -> str:
@@ -200,4 +202,12 @@ def article_view(database: Path, collection_id: str) -> ArticleView:
             (article_id,),
         ).fetchall()
         view.queue = _queue(assessment is not None, view.initial, view.fulltext)
+        view.revisions = connection.execute(
+            "SELECT revision, recorded_at, completeness, origin FROM article_versions WHERE article_id = ? ORDER BY revision",
+            (article_id,),
+        ).fetchall()
+        if view.fulltext and view.fulltext.action == "include" and view.fulltext.version_id:
+            row = connection.execute(
+                "SELECT revision FROM article_versions WHERE id = ?", (view.fulltext.version_id,)).fetchone()
+            view.included_revision = row[0] if row else None
     return view

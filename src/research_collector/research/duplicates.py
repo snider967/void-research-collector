@@ -305,3 +305,54 @@ def remove_from_group(database: Path, collection_id: str, note: str) -> str:
         else:
             _refresh_representative(connection, group, now)
         return f"{collection_id} was removed from the group."
+
+
+@dataclass
+class PairView:
+    candidate_id: int
+    method: str
+    score: float
+    evidence: dict
+    articles: list  # two tuples: (collection ID, outlet, headline, published, excerpt, words)
+
+
+@dataclass
+class GroupView:
+    group_id: int
+    representative: str | None
+    basis: str | None
+    members: list  # tuples: (collection ID, outlet, headline, published, date source, included)
+
+
+def review(database: Path) -> tuple[list[PairView], list[GroupView]]:
+    """Proposed pairs waiting for a decision, and the active groups. Read only."""
+    pairs, groups = [], []
+    with closing(connect(database)) as connection:
+        def article(article_id):
+            cid, outlet, headline, published = connection.execute(
+                """SELECT a.collection_id, s.display_name, a.headline, a.published_date FROM articles AS a
+                   JOIN sources AS s ON s.slug = a.source_slug WHERE a.id = ?""", (article_id,)).fetchone()
+            body = connection.execute(
+                "SELECT body_text FROM article_versions WHERE article_id = ? ORDER BY revision DESC LIMIT 1",
+                (article_id,)).fetchone()
+            text = body[0] if body else ""
+            return cid, outlet, headline or "", published, text[:400] + ("…" if len(text) > 400 else ""), len(words(text))
+
+        for candidate_id, a, b, method, score, evidence in connection.execute(
+            "SELECT id, article_a, article_b, method, score, evidence FROM duplicate_candidates "
+            "WHERE state = 'proposed' ORDER BY score DESC, id").fetchall():
+            pairs.append(PairView(candidate_id, method, score, json.loads(evidence), [article(a), article(b)]))
+        for group_id, rep, basis in connection.execute(
+            "SELECT id, representative_article_id, representative_basis FROM duplicate_groups "
+            "WHERE status = 'active' ORDER BY id").fetchall():
+            members = []
+            rep_cid = None
+            for member_id, cid, outlet, headline, published, source in connection.execute(
+                """SELECT a.id, a.collection_id, s.display_name, a.headline, a.published_date, a.published_date_source
+                   FROM duplicate_members AS m JOIN articles AS a ON a.id = m.article_id
+                   JOIN sources AS s ON s.slug = a.source_slug WHERE m.group_id = ? ORDER BY a.id""", (group_id,)):
+                members.append((cid, outlet, headline or "", published, source, _included(connection, member_id)))
+                if member_id == rep:
+                    rep_cid = cid
+            groups.append(GroupView(group_id, rep_cid, basis, members))
+    return pairs, groups

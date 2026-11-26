@@ -110,12 +110,12 @@ class ScreeningScreenTest(ScreenTest):
         first, second = self.article(), self.article()
         self.form("/screening/check")
         page = self.page(f"/screen/{first}?queue=initial")
-        self.assertIn(f'href="/screen/{second}?queue=initial">Next', page)
+        self.assertIn(f'href="/screen/{second}?queue=initial" accesskey="n">Next', page)
         self.decide(first, "initial", "defer", queue="initial")
         self.assertIn(f">{first}</a>", self.page("/screen?queue=initial_deferred"))
         # The deferred article has left the queue, so its page offers the next one waiting.
         page = self.page(f"/screen/{first}?queue=initial")
-        self.assertIn(f'href="/screen/{second}?queue=initial">Next', page)
+        self.assertIn(f'href="/screen/{second}?queue=initial" accesskey="n">Next', page)
 
     def test_note_and_date_forms(self):
         cid = self.article(published=None)

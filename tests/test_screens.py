@@ -82,7 +82,8 @@ class ScreenTest(unittest.TestCase):
                 pass
 
         InMemoryHandler(None, ("127.0.0.1", 1), self.server)
-        response = result.getvalue().decode("utf-8")
+        # Downloads are binary; keep their bytes readable without failing the decode.
+        response = result.getvalue().decode("utf-8", "surrogateescape")
         return HTTPStatus(int(response.split()[1])), response
 
     PAGE = "/collect"
