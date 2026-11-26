@@ -171,3 +171,11 @@ class ShellTest(ScreenTest):
         add_manual_url(self.database, "synthetic", "https://examples.invalid/x", "X")
         self.assertIn('<div class="label">Articles saved</div><div class="value">1</div>', self.page("/"))
         self.assertIn("Publisher downloading is off.", page)
+
+    def test_version_is_shown_and_matches_the_package(self):
+        import tomllib
+        from pathlib import Path
+        from research_collector import __version__
+        project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(__version__, project["project"]["version"])
+        self.assertIn(f"Version {__version__}", self.page("/"))
