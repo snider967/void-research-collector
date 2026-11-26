@@ -10,6 +10,8 @@ visible keyboard focus ring.
 
 from html import escape
 
+from . import __version__
+
 NAV = (
     ("overview", "/", "Overview",
      '<path d="M3 10.5 10 4l7 6.5V17a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1z"/>'),
@@ -62,6 +64,7 @@ padding:0 7px;line-height:18px}
 .nav a[aria-current=page] .count{background:rgba(255,255,255,.25)}
 .sidebar-foot{margin-top:auto;padding:12px 10px 0;border-top:1px solid var(--hairline);font-size:12px;color:var(--muted)}
 .sidebar-foot form{margin:0 0 8px}
+.sidebar-foot .version{margin:0 0 8px}
 .sidebar-foot button{width:100%}
 .env{display:inline-block;margin-bottom:10px;font-size:11px;font-weight:600;letter-spacing:.02em;
 color:var(--warn);background:var(--warn-soft);border-radius:6px;padding:2px 8px}
@@ -218,6 +221,7 @@ def page(
 <nav class="nav" aria-label="Main">{nav}</nav>
 <div class="sidebar-foot">
 <span class="env">Development build · Synthetic data only</span>
+<p class="version">Version {escape(__version__)}</p>
 <form action="/quit" method="post">{hidden("csrf", csrf)}<button type="submit" class="secondary">Quit Research Collector</button></form>
 <p>Closing this tab leaves the app running.</p>
 </div>
