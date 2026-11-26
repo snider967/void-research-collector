@@ -74,9 +74,11 @@ def search(database: Path, filters: Filters) -> tuple[list[Hit], int]:
         with_term = None
         if filters.term:
             with_term = {row[0] for row in connection.execute(
-                """SELECT a.collection_id FROM articles AS a
-                   JOIN assessments AS s ON s.id = (SELECT MAX(id) FROM assessments WHERE article_id = a.id)
-                   JOIN keyword_matches AS k ON k.assessment_id = s.id WHERE k.term = ?""", (filters.term,))}
+                """SELECT a.collection_id FROM keyword_matches AS k
+                   JOIN assessments AS s ON s.id = k.assessment_id
+                   JOIN articles AS a ON a.id = s.article_id
+                   WHERE k.term = ? AND s.id = (SELECT MAX(id) FROM assessments WHERE article_id = s.article_id)""",
+                (filters.term,))}  # starts from the term index; matches only the latest assessment, as before
     hits = []
     needle = query.lower()
     for row in rows:
