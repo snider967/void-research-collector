@@ -38,9 +38,9 @@ def _outcome_table(outcomes: list[LinkOutcome], labels: dict[str, str], caption:
         if len(outcomes) > PREVIEW_ROWS_SHOWN else ""
     )
     return (
-        f"<table><caption>{escape(caption)}</caption><thead><tr><th scope='col'>Line</th>"
+        f"<div class='table-wrap'><table><caption>{escape(caption)}</caption><thead><tr><th scope='col'>Line</th>"
         "<th scope='col'>Outlet</th><th scope='col'>Link</th><th scope='col'>Result</th>"
-        f"<th scope='col'>Details</th></tr></thead><tbody>{rows}</tbody></table>{more}"
+        f"<th scope='col'>Details</th></tr></thead><tbody>{rows}</tbody></table></div>{more}"
     )
 
 
@@ -128,10 +128,10 @@ def _sensitivity_table(check: ReferenceCheck) -> str:
         f"{found} of {total} ({found / total:.0%}). The target is 95% or more across all outlets together."
         if total else "No articles marked yes could be checked."
     )
-    return f"""<table><caption>Found by the app's search, by outlet and year</caption>
+    return f"""<div class='table-wrap'><table><caption>Found by the app's search, by outlet and year</caption>
 <thead><tr><th scope="col">Outlet</th><th scope="col">Year</th><th scope="col">Found</th>
 <th scope="col">Missed</th><th scope="col">Expected not to qualify</th></tr></thead>
-<tbody>{"".join(body)}</tbody></table>
+<tbody>{"".join(body)}</tbody></table></div>
 <p><strong>Overall:</strong> {escape(overall)}</p>
 <p>Each outlet shows plain counts, because with about 10 articles one miss moves a percentage by 10 points.
 Every miss will be investigated. This measures the search against your list. It does not show that every article was found.</p>"""
@@ -148,9 +148,9 @@ def reference_panel(csrf: str, check: ReferenceCheck | None, error: str | None) 
             for p in sorted(load.problems, key=lambda p: p.line)
         )
         problem_table = (
-            "<table><caption>Rows to fix. They are left out until corrected.</caption><thead><tr>"
+            "<div class='table-wrap'><table><caption>Rows to fix. They are left out until corrected.</caption><thead><tr>"
             "<th scope='col'>Row</th><th scope='col'>ref_id</th><th scope='col'>Problem</th></tr></thead>"
-            f"<tbody>{problems}</tbody></table>"
+            f"<tbody>{problems}</tbody></table></div>"
             if load.problems else "<p>Every row passed the checks.</p>"
         )
         eligible = sum(1 for item in load.items if item.eligible)
