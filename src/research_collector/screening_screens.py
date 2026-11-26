@@ -142,7 +142,8 @@ def _current(decision) -> str:
     return badge(text, tone)
 
 
-def _stage_card(csrf: str, view: ArticleView, stage: str, queue: str) -> str:
+def _stage_card(csrf: str, view: ArticleView, stage: str, queue: str, keys: bool = False) -> str:
+    """keys gives this card's buttons the keyboard shortcuts (Control-Option on a Mac)."""
     decision = view.initial if stage == "initial" else view.fulltext
     title = STAGE_LABELS[stage]
     if stage == "fulltext" and not (view.initial and view.initial.action == "include"):
@@ -153,14 +154,16 @@ def _stage_card(csrf: str, view: ArticleView, stage: str, queue: str) -> str:
     if stage == "fulltext" and view.completeness != "complete":
         blocked = "<p class='muted small'>Including needs the complete text. This article's text is incomplete or missing.</p>"
     current = decision.action if decision else None
+    access = {"include": "i", "defer": "d", "exclude": "x", "undo": "u"} if keys else {}
+    key = lambda action: f' accesskey="{access[action]}"' if action in access else ""
     buttons = "".join(
-        f'<button type="submit" name="action" value="{action}" class="{tone}">{label}</button>'
+        f'<button type="submit" name="action" value="{action}" class="{tone}"{key(action)}>{label}</button>'
         for action, label, tone in (("include", include_label, "success"), ("defer", "Defer", "secondary"))
         if action != current
     )
     undo = (
         f"""<form action="/screening/undo" method="post">{hidden("csrf", csrf)}{hidden("article", view.collection_id)}
-{hidden("queue", queue)}{hidden("stage", stage)}<button type="submit" class="secondary">Undo last decision</button></form>"""
+{hidden("queue", queue)}{hidden("stage", stage)}<button type="submit" class="secondary"{key("undo")}>Undo last decision</button></form>"""
         if decision else ""
     )
     return f"""<section aria-labelledby="stage-{stage}"><h2 id="stage-{stage}">{title}</h2>
@@ -172,7 +175,7 @@ def _stage_card(csrf: str, view: ArticleView, stage: str, queue: str) -> str:
 <p><label for="reason-{stage}">Reason</label><select id="reason-{stage}" name="reason">{_reason_options()}</select></p>
 <p><label for="detail-{stage}">Explanation (required for Other)</label>
 <input id="detail-{stage}" name="detail" maxlength="1000"></p>
-<button type="submit" name="action" value="exclude" class="danger">Exclude</button></details>
+<button type="submit" name="action" value="exclude" class="danger"{key("exclude")}>Exclude</button></details>
 </form>{undo}</section>"""
 
 
@@ -184,14 +187,15 @@ def article_page_body(
     if position:
         pager_parts.append(f"<span class='pos'>{position[0]} of {position[1]} in {escape(QUEUES[queue])}</span>")
     pager_parts.append(
-        f'<a class="button secondary" href="{article_href(previous_id, queue)}">← Previous</a>' if previous_id
+        f'<a class="button secondary" href="{article_href(previous_id, queue)}" accesskey="p">← Previous</a>' if previous_id
         else '<span class="button secondary disabled" aria-disabled="true">← Previous</span>'
     )
     pager_parts.append(
-        f'<a class="button" href="{article_href(next_id, queue)}">Next →</a>' if next_id
+        f'<a class="button" href="{article_href(next_id, queue)}" accesskey="n">Next →</a>' if next_id
         else f'<a class="button secondary" href="/screen?queue={quote(queue)}">Back to the list</a>'
     )
     pager_parts.append('<a class="jump small" href="#stage-initial">Go to decisions ↓</a>')
+    pager_parts.append('<a class="small muted" href="/help#shortcuts">Keyboard shortcuts</a>')
     reasons = "".join(
         f"<li>{badge({'mismatch': 'Mismatch', 'review': 'Check', 'info': 'Note'}[r['kind']], {'mismatch': 'bad', 'review': 'warn', 'info': 'info'}[r['kind']])} "
         f"{escape(r['detail'])}</li>"
@@ -258,13 +262,43 @@ def article_page_body(
         f'<a href="{escape(view.url)}" rel="noreferrer noopener" target="_blank">Open original ↗</a>' if view.url else ""
     )
     headline = _highlight(view.headline, "headline", view).removeprefix("<p>").removesuffix("</p>")
-    return f"""{_notice(notice)}<div class="card pager" style="padding:12px 16px">{"".join(pager_parts)}</div>
+    fulltext_keys = bool(view.initial and view.initial.action == "include")
+    newer = ""
+    if view.included_revision and view.version_revision and view.included_revision != view.version_revision:
+        newer = (f"<p role='alert'>This article was included using revision {view.included_revision}, but revision "
+                 f"{view.version_revision} was saved later. The study keeps counting revision {view.included_revision}. "
+                 f"<a href='{_compare_href(view, queue)}'>Compare the revisions</a>, and screen it again if the change matters.</p>")
+    notice_html = _notice(notice) + newer
+    return f"""{notice_html}<div class="card pager" style="padding:12px 16px">{"".join(pager_parts)}</div>
 <div class="split"><article class="reader" aria-labelledby="headline"><h2 id="headline">{headline}</h2>
 <div class="meta">{escape(view.outlet)} · {escape(view.published or "Date not entered")}{" · " + original if original else ""}</div>
 {reader_body}</article>
-<div class="inspector">{_stage_card(csrf, view, "initial", queue)}{_stage_card(csrf, view, "fulltext", queue)}
-{checks}{_terms_card(view)}{details}{note}{history}</div></div>"""
+<div class="inspector">{_stage_card(csrf, view, "initial", queue, not fulltext_keys)}
+{_stage_card(csrf, view, "fulltext", queue, fulltext_keys)}
+{checks}{_terms_card(view)}{details}{_revisions_card(view, queue)}{note}{history}</div></div>"""
 
 
 def _terms_card(view: ArticleView) -> str:
     return f"<section aria-labelledby='terms-title'><h2 id='terms-title'>Matched terms</h2>{_terms(view)}</section>"
+
+
+def _compare_href(view: ArticleView, queue: str, a: int | None = None, b: int | None = None) -> str:
+    revisions = [r[0] for r in view.revisions]
+    a = a or view.included_revision or (revisions[-2] if len(revisions) > 1 else 1)
+    b = b or (revisions[-1] if revisions else 1)
+    return f"/screen/{quote(view.collection_id)}/compare?a={a}&b={b}" + (f"&queue={quote(queue)}" if queue else "")
+
+
+def _revisions_card(view: ArticleView, queue: str) -> str:
+    if len(view.revisions) < 2:
+        return ""
+    origins = {"manual_text": "Pasted by you", "retrieval": "Downloaded"}
+    rows = "".join(
+        f"<li>Revision {revision} · {escape(origins.get(origin, origin))} · "
+        f"{escape('Complete' if completeness == 'complete' else 'Incomplete')}"
+        f"{' · ' + badge('Included', 'ok') if revision == view.included_revision else ''}"
+        f"<br><span class='muted mono small'>{escape(at[:16].replace('T', ' '))} UTC</span></li>"
+        for revision, at, completeness, origin in view.revisions
+    )
+    return (f"<section aria-labelledby='revisions-title'><h2 id='revisions-title'>Revisions</h2><ul class='plain small'>{rows}</ul>"
+            f"<p><a class='button secondary' href='{_compare_href(view, queue)}'>Compare revisions</a></p></section>")

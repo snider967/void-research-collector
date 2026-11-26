@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -282,7 +282,21 @@ def connect(path: Path) -> sqlite3.Connection:
     return connection
 
 
-def initialize(path: Path) -> None:
+def schema_of(path: Path) -> int:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        return connection.execute("PRAGMA user_version").fetchone()[0]
+
+
+def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
+    """Create or upgrade the database. An existing database is copied to the
+    backups folder before any upgrade, so the previous app version can be
+    restored with matching data."""
+    if backup_before_upgrade and path.exists() and path.stat().st_size:
+        version = schema_of(path)
+        if 0 < version < SCHEMA_VERSION:
+            from .backup import create_backup
+
+            create_backup(path, "pre_upgrade", note=f"Before the upgrade from schema {version} to {SCHEMA_VERSION}.")
     with closing(connect(path)) as connection:
         # Table rebuilds in v3 follow SQLite's documented procedure, which
         # needs foreign key enforcement off outside the transaction and a
@@ -294,7 +308,7 @@ def initialize(path: Path) -> None:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version == SCHEMA_VERSION:
                     return
-                if version not in (0, 1, 2, 3, 4):
+                if version not in (0, 1, 2, 3, 4, 5):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
                 if version == 0:
                     install_foundation(connection)
@@ -305,7 +319,9 @@ def initialize(path: Path) -> None:
                     upgrade_to_v3(connection)
                 if version <= 3:
                     upgrade_to_v4(connection)
-                upgrade_to_v5(connection)
+                if version <= 4:
+                    upgrade_to_v5(connection)
+                upgrade_to_v6(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -610,3 +626,66 @@ def read_foundation(path: Path) -> tuple[list[str], tuple[str, str]]:
             "SELECT collection_id, headline FROM articles WHERE origin = 'foundation_demo'"
         ).fetchone()
         return outlets, article
+
+
+# Version 6 adds settings, scheduled pass records, corpus snapshots and export
+# history. Snapshots and their members are immutable: a new snapshot never
+# overwrites an old one.
+SNAPSHOT_KINDS = ("preliminary", "final")
+SCHEMA_V6 = (
+    """CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE scheduled_passes (
+        id INTEGER PRIMARY KEY,
+        trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'catch_up', 'manual')),
+        due_at TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        outcome TEXT CHECK (outcome IS NULL OR outcome IN ('complete', 'failed')),
+        summary TEXT
+    )""",
+    f"""CREATE TABLE corpus_snapshots (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        kind TEXT NOT NULL CHECK (kind IN {_in(SNAPSHOT_KINDS)}),
+        created_at TEXT NOT NULL,
+        config_id INTEGER NOT NULL REFERENCES config_versions(id),
+        counting_algorithm TEXT NOT NULL,
+        checks_json TEXT NOT NULL,
+        acknowledgement TEXT,
+        manifest_sha256 TEXT NOT NULL CHECK (length(manifest_sha256) = 64),
+        article_total INTEGER NOT NULL CHECK (article_total >= 0),
+        word_total INTEGER NOT NULL CHECK (word_total >= 0)
+    )""",
+    *_append_only("corpus_snapshots"),
+    """CREATE TABLE snapshot_members (
+        snapshot_id INTEGER NOT NULL REFERENCES corpus_snapshots(id),
+        research_id TEXT NOT NULL,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        version_id INTEGER NOT NULL REFERENCES article_versions(id),
+        source_slug TEXT NOT NULL REFERENCES sources(slug),
+        word_count INTEGER NOT NULL CHECK (word_count >= 0),
+        content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+        fulltext_event_id INTEGER NOT NULL REFERENCES screening_events(id),
+        PRIMARY KEY (snapshot_id, research_id)
+    )""",
+    *_append_only("snapshot_members"),
+    """CREATE TABLE export_history (
+        id INTEGER PRIMARY KEY,
+        snapshot_id INTEGER REFERENCES corpus_snapshots(id),
+        format TEXT NOT NULL,
+        label TEXT NOT NULL CHECK (label IN ('preliminary', 'final')),
+        created_at TEXT NOT NULL,
+        counts_json TEXT NOT NULL,
+        sha256 TEXT NOT NULL CHECK (length(sha256) = 64)
+    )""",
+    *_append_only("export_history"),
+)
+
+
+def upgrade_to_v6(connection: sqlite3.Connection) -> None:
+    for statement in SCHEMA_V6:
+        connection.execute(statement)

@@ -12,6 +12,10 @@ import sqlite3
 from threading import Thread
 from urllib.parse import parse_qs, quote, urlsplit
 import re
+import shutil
+import subprocess
+import sys
+import traceback
 
 from contextlib import closing
 from datetime import UTC, date, datetime
@@ -42,7 +46,16 @@ from .retrieval import (
 from .screens import (
     LinkPreview, ReferenceCheck, RetrievalRoute, bulk_links_panel, reference_panel, retrieval_panel,
 )
-from .layout import page as app_page
+from . import app_screens
+from .backup import (
+    BackupError, backups_dir, latest_backup, create_backup, delete_backup, find_backup, list_backups, read_backup, restore_backup,
+)
+from .finalize import FinalizeError, corpus_export, create_snapshot, final_checks, snapshot, snapshot_docx, snapshots
+from .layout import error_page, page as app_page
+from .library import PER_PAGE, Filters, compare, options as library_options, search, versions
+from .reports import current_docx, current_totals, local_today, log_csv, log_xlsx, period
+from .research.duplicates import decide_candidate, remove_from_group, review as duplicate_review, set_representative
+from .schedule import run_pass, set_setting, settings as app_settings, status as schedule_status, passes
 from .research.assessment import assess_all, assess_article, set_publication_date
 from .research.duplicates import detect_duplicates
 from .research.screening import record_decision, save_note, undo as undo_decision
@@ -54,8 +67,28 @@ MAX_UPLOAD_BYTES = 5_100_000
 FORM_POSTS = (
     "/quit", "/collection/demo", "/articles/manual-url", "/links/confirm", "/reference/clear", "/retrieval",
     "/screening/check", "/screening/decision", "/screening/undo", "/screening/note", "/screening/date",
+    "/backups/create", "/backups/restore", "/backups/delete", "/backups/reveal",
+    "/settings/schedule", "/settings/backup", "/settings/onboarding", "/settings/run-pass",
+    "/duplicates/pair", "/duplicates/representative", "/duplicates/remove", "/snapshots/create",
 )
 ARTICLE_PATH = re.compile(r"/screen/([A-Z]{2,5}-[0-9]{6})")
+COMPARE_PATH = re.compile(r"/screen/([A-Z]{2,5}-[0-9]{6})/compare")
+BACKUP_FILE = re.compile(r"/backups/file/([^/]+)")
+SNAPSHOT_FILE = re.compile(r"/snapshots/([1-9][0-9]{0,8})/(outlet-table\.docx|corpus\.zip)")
+REPORT_FILES = {
+    "/reports/research-log.csv": ("text/csv; charset=utf-8", "research-log-preliminary.csv"),
+    "/reports/research-log.xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                   "research-log-preliminary.xlsx"),
+    "/reports/outlet-table.docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                   "outlet-table-preliminary.docx"),
+}
+# Each page and the query fields it accepts. Anything else is "not found".
+PAGE_QUERIES = {
+    "/": set(), "/collect": set(), "/reference": set(), "/sources": set(), "/backups": set(), "/settings": set(),
+    "/help": set(), "/duplicates": set(), "/reports": set(), "/screen": {"queue"},
+    "/library": {"q", "outlet", "year", "state", "term", "page"}, "/backups/restore": {"name"},
+    "/backups/delete": {"name"},
+}
 UPLOAD_POSTS = ("/links/preview", "/reference/check")
 # Offline adapters by (source, route). Publisher routes have none in this build.
 RETRIEVAL_ADAPTERS = {("synthetic", "sample-articles"): sample_retrieval}
@@ -66,6 +99,27 @@ OPERATION_LABELS = {
     "backup": "backup",
 }
 PERMISSION_LABELS = {"permitted": "Permitted", "unknown": "Waiting for guidance", "denied": "Not permitted"}
+
+
+def log_error(database: Path, error: Exception) -> None:
+    """Record where an unexpected error happened, without any message text or research content."""
+    try:
+        folder = database.parent / "logs"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        log = folder / "errors.log"
+        if log.exists() and log.stat().st_size > 512_000:
+            log.replace(folder / "errors.1.log")
+        frames = " < ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in reversed(traceback.extract_tb(error.__traceback__)))
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(f"{datetime.now(UTC).isoformat(timespec='seconds')} {type(error).__name__} at {frames}\n")
+    except OSError:
+        pass
+
+
+def reveal_folder(folder: Path) -> None:
+    """Open a folder the app owns in Finder. The path is never taken from a request."""
+    command = ["open", str(folder)] if sys.platform == "darwin" else ["xdg-open", str(folder)]
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def same_token(value: str, token: str) -> bool:
@@ -107,9 +161,14 @@ class FoundationHandler(BaseHTTPRequestHandler):
         return
 
     def respond(
-        self, status: HTTPStatus, body: str = "", content_type: str = "text/html; charset=utf-8", **headers: str,
+        self, status: HTTPStatus, body: str | bytes = "", content_type: str = "text/html; charset=utf-8",
+        **headers: str,
     ) -> None:
-        payload = body.encode("utf-8")
+        if status >= 400 and content_type.startswith("text/html") and isinstance(body, str):
+            signed_in = self.allowed_host() and self.authenticated()
+            body = error_page(int(status), body, self.server.csrf_key if signed_in else None)
+        self.responded = True
+        payload = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
@@ -142,6 +201,22 @@ class FoundationHandler(BaseHTTPRequestHandler):
         return session is not None and same_token(session.value, self.server.session_key)
 
     def do_GET(self) -> None:
+        self.guarded(self.handle_get)
+
+    def do_POST(self) -> None:
+        self.guarded(self.handle_post)
+
+    def guarded(self, handler) -> None:
+        """Run one request. An unexpected failure gives a plain-language page and a content-free log line."""
+        self.responded = False
+        try:
+            handler()
+        except Exception as error:
+            log_error(self.server.database, error)
+            if not self.responded:
+                self.respond(HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def handle_get(self) -> None:
         if not self.allowed_host() or not self.path.startswith("/") or self.path.startswith("//"):
             self.respond(HTTPStatus.BAD_REQUEST)
             return
@@ -168,35 +243,63 @@ class FoundationHandler(BaseHTTPRequestHandler):
         if not self.authenticated():
             self.respond(HTTPStatus.FORBIDDEN)
             return
-        query = parse_qs(path.query, keep_blank_values=True) if path.query else {}
-        queue = query.get("queue", [""])[0]
-        if set(query) - {"queue"} or any(len(v) != 1 for v in query.values()) or (queue and queue not in QUEUES):
+        raw = parse_qs(path.query, keep_blank_values=True) if path.query else {}
+        if any(len(values) != 1 for values in raw.values()):
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        query = {key: values[0] for key, values in raw.items()}
+        article = ARTICLE_PATH.fullmatch(path.path)
+        compare_match = COMPARE_PATH.fullmatch(path.path)
+        allowed = PAGE_QUERIES.get(path.path, {"queue"} if article else {"a", "b", "queue"} if compare_match else set())
+        queue = query.get("queue", "")
+        if set(query) - allowed or (queue and queue not in QUEUES):
             self.respond(HTTPStatus.NOT_FOUND)
             return
         pages = {
             "/": self.overview_page, "/collect": self.collect_page, "/reference": self.reference_page,
-            "/sources": self.sources_page,
+            "/sources": self.sources_page, "/backups": self.backups_page, "/settings": self.settings_page,
+            "/help": self.help_page, "/duplicates": self.duplicates_page, "/reports": self.reports_page,
         }
-        article = ARTICLE_PATH.fullmatch(path.path)
-        if path.path in pages and not path.query:
+        backup_file = BACKUP_FILE.fullmatch(path.path)
+        snapshot_file = SNAPSHOT_FILE.fullmatch(path.path)
+        if path.path in pages:
             self.respond(HTTPStatus.OK, pages[path.path]())
         elif path.path == "/screen":
             self.respond(HTTPStatus.OK, self.screen_page(queue or "initial"))
+        elif path.path == "/library":
+            body = self.library_page(query)
+            self.respond(HTTPStatus.OK, body) if body else self.respond(HTTPStatus.NOT_FOUND)
+        elif path.path in ("/backups/restore", "/backups/delete"):
+            body = self.backup_confirm_page(path.path.rsplit("/", 1)[1], query.get("name", ""))
+            self.respond(HTTPStatus.OK, body) if body else self.respond(
+                HTTPStatus.NOT_FOUND, "<p>That backup was not found. <a href='/backups'>Back to Backups</a></p>")
         elif article:
             body = self.article_page(article.group(1), queue)
             if body is None:
                 self.respond(HTTPStatus.NOT_FOUND, "<p>That article was not found.</p><p><a href='/screen'>Back to screening</a></p>")
             else:
                 self.respond(HTTPStatus.OK, body)
+        elif compare_match:
+            body = self.compare_page(compare_match.group(1), query)
+            self.respond(HTTPStatus.OK, body) if body else self.respond(HTTPStatus.NOT_FOUND)
         elif path.path == "/reference/template.csv" and not path.query:
             self.respond(
                 HTTPStatus.OK, template_csv(), "text/csv; charset=utf-8",
                 **{"Content-Disposition": 'attachment; filename="reference-set-template.csv"'},
             )
+        elif path.path in REPORT_FILES and not path.query:
+            content_type, filename = REPORT_FILES[path.path]
+            maker = {"/reports/research-log.csv": log_csv, "/reports/research-log.xlsx": log_xlsx,
+                     "/reports/outlet-table.docx": current_docx}[path.path]
+            self.download(maker(self.server.database), content_type, filename)
+        elif snapshot_file and not path.query:
+            self.snapshot_download(int(snapshot_file.group(1)), snapshot_file.group(2))
+        elif backup_file and not path.query:
+            self.backup_download(backup_file.group(1))
         else:
             self.respond(HTTPStatus.NOT_FOUND)
 
-    def do_POST(self) -> None:
+    def handle_post(self) -> None:
         if not self.allowed_host():
             self.respond(HTTPStatus.BAD_REQUEST)
             return
@@ -218,6 +321,12 @@ class FoundationHandler(BaseHTTPRequestHandler):
             "/retrieval": self.post_retrieval, "/screening/check": self.post_screening_check,
             "/screening/decision": self.post_screening_decision, "/screening/undo": self.post_screening_undo,
             "/screening/note": self.post_screening_note, "/screening/date": self.post_screening_date,
+            "/backups/create": self.post_backup_create, "/backups/restore": self.post_backup_restore,
+            "/backups/delete": self.post_backup_delete, "/backups/reveal": self.post_backup_reveal,
+            "/settings/schedule": self.post_settings_schedule, "/settings/backup": self.post_settings_backup,
+            "/settings/onboarding": self.post_settings_onboarding, "/settings/run-pass": self.post_run_pass,
+            "/duplicates/pair": self.post_duplicate_pair, "/duplicates/representative": self.post_duplicate_representative,
+            "/duplicates/remove": self.post_duplicate_remove, "/snapshots/create": self.post_snapshot_create,
         }.get(self.path)
         if handler is not None:
             handler()
@@ -651,8 +760,17 @@ class FoundationHandler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             rows = []
         waiting = sum(1 for row in rows if row.queue in ("initial", "fulltext"))
+        try:
+            with closing(connect(self.server.database)) as connection:
+                pairs = connection.execute(
+                    "SELECT COUNT(*) FROM duplicate_candidates WHERE state = 'proposed'").fetchone()[0]
+                pairs += connection.execute(
+                    "SELECT COUNT(*) FROM duplicate_groups WHERE status = 'active' AND representative_article_id IS NULL"
+                ).fetchone()[0]
+        except sqlite3.Error:
+            pairs = 0
         return app_page(title=title, active=active, csrf=self.server.csrf_key, body=body,
-                        counts={"screen": waiting}, **extra)
+                        counts={"screen": waiting, "duplicates": pairs}, **extra)
 
     def study_sources_card(self) -> str:
         outlets, (collection_id, headline) = read_foundation(self.server.database)
@@ -678,9 +796,44 @@ class FoundationHandler(BaseHTTPRequestHandler):
             f'<div class="hint">{escape(hint)}</div></a>'
             for label, value, hint, href in stats
         )
-        body = f"""<div class="banner"><strong>Publisher downloading is off.</strong> It stays off until the copyright librarian's
+        database = self.server.database
+        values = app_settings(database)
+        latest = latest_backup(database)
+        with closing(connect(database)) as connection:
+            texts = connection.execute(
+                "SELECT COUNT(*) FROM article_versions AS v JOIN articles AS a ON a.id = v.article_id "
+                "WHERE a.origin != 'foundation_demo'").fetchone()[0]
+            decided = connection.execute("SELECT COUNT(*) FROM screening_events").fetchone()[0]
+            exports = connection.execute("SELECT COUNT(*) FROM export_history").fetchone()[0]
+        steps = [
+            ('<a href="/collect#add-link">Save an article link</a>, one at a time or from a file.', "", bool(rows)),
+            ('Add the article\'s text: paste it on <a href="/collect#add-link">Collect</a>.', "", texts > 0),
+            ('<a href="/screen">Check articles</a>, so terms and places are marked.', "", count("to_check") == 0 and bool(rows)),
+            ('Make your first screening decision on <a href="/screen">Screen</a>.', "", decided > 0),
+            ('<a href="/backups">Make a backup</a>, and keep a copy on another drive.', "", latest is not None),
+            ('Download a <a href="/reports">report</a>: the Word table or the research log.', "", exports > 0),
+        ]
+        onboarding = (app_screens.onboarding_card(self.server.csrf_key, steps)
+                      if values["onboarding"] == "show" and not all(ok for _, _, ok in steps) else "")
+        missed = ""
+        started = getattr(self.server, "started_at", None)
+        recent = passes(database, 1)
+        if started and recent and recent[0].trigger == "catch_up" and recent[0].started_at >= started:
+            missed = (f"<p role='status'>A scheduled pass was missed while the app was closed. It ran once when the app "
+                      f"opened ({escape(app_screens.when(recent[0].started_at))}). {escape(recent[0].summary or '')}</p>")
+        status_now = schedule_status(database)
+        if status_now.missed:
+            missed += ("<p role='status'>A scheduled pass is due and will run within a minute. "
+                       "<a href='/settings#schedule'>Schedule settings</a></p>")
+        backup_line = (f"Last backup: {escape(app_screens.when(latest.created_at))}." if latest
+                       else "<strong>No backup yet.</strong> <a href='/backups'>Make one now</a>.")
+        last_pass = (f"Last pass: {escape(app_screens.when(recent[0].started_at))}." if recent else "No scheduled passes yet.")
+        text, _ = self.notice("overview")
+        body = f"""{app_screens.notice_html(text)}{missed}<div class="banner"><strong>Publisher downloading is off.</strong> It stays off until the copyright librarian's
 guidance is recorded. You can save links you find yourself and practise with the sample source.</div>
 <div class="grid stats">{cards}</div>
+{onboarding}
+<p class="muted small">{backup_line} {last_pass} Schedule: {"daily at " + escape(values["schedule_time"]) if values["schedule"] == "daily" else "only when you choose"}.</p>
 <div class="grid two">
 <section aria-labelledby="start-title"><h2 id="start-title">What you can do now</h2>
 <ul class="plain">
@@ -841,3 +994,324 @@ guidance is recorded. You can save links you find yourself and practise with the
             return
         self.back_to_article(form, ("Publication date saved" if value else "Publication date cleared")
                              + " and the article was checked again.")
+
+    # Notices, downloads -----------------------------------------------------
+
+    def notice(self, key: str, text: str | None = None, *, alert: bool = False):
+        """Set a one-time message for a page, or take it (and whether it is an alert) when text is None."""
+        state = self.screen_state()
+        if text is not None:
+            state[f"notice:{key}"] = (text, alert)
+            return None
+        return state.pop(f"notice:{key}", (None, False))
+
+    def redirect(self, location: str, key: str, text: str, *, alert: bool = False) -> None:
+        self.notice(key, text, alert=alert)
+        self.respond(HTTPStatus.SEE_OTHER, Location=location)
+
+    def download(self, payload: bytes, content_type: str, filename: str) -> None:
+        self.respond(HTTPStatus.OK, payload, content_type,
+                     **{"Content-Disposition": f'attachment; filename="{filename}"'})
+
+    # Backups ----------------------------------------------------------------
+
+    def backups_page(self) -> str:
+        database = self.server.database
+        folder = backups_dir(database)
+        try:
+            free = shutil.disk_usage(folder if folder.exists() else database.parent).free
+        except OSError:
+            free = None
+        text, _ = self.notice("backups")
+        body = app_screens.backups_body(self.server.csrf_key, list_backups(database), str(folder),
+                                        app_settings(database)["auto_backup"] == "on", text, free)
+        return self.shell("Backups", "backups", body, subtitle="Verified copies of your research data, and restore.")
+
+    def current_counts(self) -> dict:
+        from .backup import _counts
+
+        return _counts(self.server.database)
+
+    def backup_confirm_page(self, action: str, name: str) -> str | None:
+        try:
+            path = find_backup(self.server.database, name)
+        except BackupError:
+            return None
+        try:
+            item = read_backup(path)
+        except BackupError:
+            item = None
+        if action == "restore":
+            if item is None:
+                return None
+            body = app_screens.restore_confirm_body(self.server.csrf_key, item, self.current_counts())
+        else:
+            body = app_screens.delete_confirm_body(self.server.csrf_key, name, item)
+        crumbs = '<a href="/backups">Backups</a>'
+        return self.shell("Restore a backup" if action == "restore" else "Delete a backup", "backups", body, crumbs=crumbs)
+
+    def backup_download(self, name: str) -> None:
+        try:
+            path = find_backup(self.server.database, name)
+            read_backup(path)
+        except BackupError:
+            self.respond(HTTPStatus.NOT_FOUND, "<p>That backup was not found. <a href='/backups'>Back to Backups</a></p>")
+            return
+        self.download(path.read_bytes(), "application/zip", path.name)
+
+    def post_backup_create(self) -> None:
+        if self.read_form({"csrf"}, 999) is None:
+            return
+        try:
+            info = create_backup(self.server.database)
+        except BackupError as error:
+            self.redirect("/backups", "backups", f"The backup was not made. {error}", alert=True)
+            return
+        self.redirect("/backups", "backups", f"Backup made and verified at {app_screens.when(info.created_at)}. "
+                      f"It holds {info.counts.get('articles', 0)} articles.")
+
+    def post_backup_restore(self) -> None:
+        form = self.read_form({"csrf", "name", "confirm"}, 999)
+        if form is None:
+            return
+        if form["confirm"] != "yes":
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            result = restore_backup(self.server.database, form["name"])
+        except BackupError as error:
+            self.redirect("/backups", "backups", f"Nothing was restored. {error}", alert=True)
+            return
+        self.redirect("/backups", "backups",
+                      f"Restored the backup made {app_screens.when(result.restored.created_at)}. Your data from just "
+                      f"before the restore was saved as the backup made {app_screens.when(result.safety.created_at)}.")
+
+    def post_backup_delete(self) -> None:
+        form = self.read_form({"csrf", "name", "confirm"}, 999)
+        if form is None:
+            return
+        if form["confirm"] != "yes":
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            message = delete_backup(self.server.database, form["name"])
+        except BackupError as error:
+            self.redirect("/backups", "backups", f"Nothing was deleted. {error}", alert=True)
+            return
+        self.redirect("/backups", "backups", message)
+
+    def post_backup_reveal(self) -> None:
+        if self.read_form({"csrf"}, 999) is None:
+            return
+        folder = backups_dir(self.server.database)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            getattr(self.server, "reveal", reveal_folder)(folder)
+            message = "The backups folder was opened in Finder."
+        except OSError:
+            message = "The folder could not be opened. Its location is shown below."
+        self.redirect("/backups#where-title", "backups", message)
+
+    # Settings ---------------------------------------------------------------
+
+    def settings_page(self) -> str:
+        database = self.server.database
+        from .research.criteria import GROUP_LABELS
+
+        with closing(connect(database)) as connection:
+            config_id, sequence, created, document = connection.execute(
+                "SELECT id, sequence, created_at, criteria_json FROM config_versions WHERE project_id = 1 "
+                "ORDER BY sequence DESC LIMIT 1").fetchone()
+            start, end = connection.execute("SELECT start_date, end_date FROM projects WHERE id = 1").fetchone()
+        import json as _json
+
+        approved = _json.loads(document)["approved_rules"]
+        lines = [f"<dt>Study period</dt><dd>{escape(start)} to {escape(end)}</dd>",
+                 "<dt>Outlets</dt><dd>CBC News, CTV News, Global News</dd>",
+                 f"<dt>Language</dt><dd>{escape(approved['language'])}</dd>",
+                 f"<dt>Keyword rule</dt><dd>{escape(approved['keyword_rule'])}</dd>"]
+        for group, entries in approved["lists"].items():
+            lines.append(f"<dt>{escape(GROUP_LABELS.get(group, group))}</dt><dd class='small'>{escape(', '.join(entries))}</dd>")
+        text, _ = self.notice("settings")
+        body = app_screens.settings_body(
+            self.server.csrf_key, app_settings(database), schedule_status(database), passes(database, 5),
+            str(database.parent), (config_id, sequence, created, "".join(lines)), text)
+        return self.shell("Settings", "settings", body, subtitle="Schedule, backups, criteria and app details.")
+
+    def post_settings_schedule(self) -> None:
+        form = self.read_form({"csrf", "schedule", "time"}, 999)
+        if form is None:
+            return
+        try:
+            set_setting(self.server.database, "schedule_time", form["time"])
+            set_setting(self.server.database, "schedule", form["schedule"])
+        except ValueError:
+            self.redirect("/settings#schedule", "settings", "Choose a schedule and a time such as 09:00. Nothing was changed.")
+            return
+        message = ("The schedule is off. Passes run only when you choose." if form["schedule"] == "manual" else
+                   f"A pass will run every day at {form['time']} while the app is open.")
+        self.redirect("/settings#schedule", "settings", message)
+
+    def post_settings_backup(self) -> None:
+        form = self.read_form({"csrf", "auto_backup"}, 999)
+        if form is None:
+            return
+        try:
+            set_setting(self.server.database, "auto_backup", form["auto_backup"])
+        except ValueError:
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        self.redirect("/settings#backups", "settings", "Automatic daily backups are on." if form["auto_backup"] == "on"
+                      else "Automatic daily backups are off. Remember to back up yourself.")
+
+    def post_settings_onboarding(self) -> None:
+        form = self.read_form({"csrf", "onboarding"}, 999)
+        if form is None:
+            return
+        try:
+            set_setting(self.server.database, "onboarding", form["onboarding"])
+        except ValueError:
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        if form["onboarding"] == "hide":
+            self.redirect("/", "overview", "The getting started steps are hidden. You can show them again in Settings.")
+        else:
+            self.redirect("/", "overview", "The getting started steps are shown again.")
+
+    def post_run_pass(self) -> None:
+        if self.read_form({"csrf"}, 999) is None:
+            return
+        result = run_pass(self.server.database, "manual")
+        self.redirect("/settings#schedule", "settings", result.summary or "The pass finished.", alert=result.outcome != "complete")
+
+    # Help, library, compare -------------------------------------------------
+
+    def help_page(self) -> str:
+        return self.shell("Help", "help", app_screens.help_body(), subtitle="How Research Collector works, and what to do if something goes wrong.")
+
+    def library_page(self, query: dict[str, str]) -> str | None:
+        database = self.server.database
+        outlets, years, terms = library_options(database)
+        page_text = query.get("page", "1") or "1"
+        if not page_text.isascii() or not page_text.isdigit() or len(page_text) > 6 or int(page_text) < 1:
+            return None
+        filters = Filters(query.get("q", "")[:200], query.get("outlet", ""), query.get("year", ""),
+                          query.get("state", ""), query.get("term", "")[:200], int(page_text))
+        if (filters.outlet and filters.outlet not in dict(outlets)) or (filters.state and filters.state not in QUEUES) \
+                or (filters.year and not re.fullmatch(r"[0-9]{4}", filters.year)):
+            return None
+        hits, total = search(database, filters)
+        body = app_screens.library_body(filters, hits, total, outlets, years, terms, PER_PAGE)
+        return self.shell("Library", "library", body, subtitle="Every saved article. Search the text and filter.")
+
+    def compare_page(self, collection_id: str, query: dict[str, str]) -> str | None:
+        try:
+            texts = versions(self.server.database, collection_id)
+        except LookupError:
+            return None
+        revisions = sorted(texts)
+        if not revisions:
+            return None
+        try:
+            a = int(query.get("a") or (revisions[-2] if len(revisions) > 1 else revisions[0]))
+            b = int(query.get("b") or revisions[-1])
+        except ValueError:
+            return None
+        if a not in texts or b not in texts:
+            return None
+        html, removed, added = compare(texts[a], texts[b])
+        queue = query.get("queue", "")
+        body = app_screens.compare_body(collection_id, revisions, a, b, html, removed, added, queue)
+        crumbs = (f'<a href="/screen">Screen</a> › <a href="{article_href(collection_id, queue or None)}">'
+                  f'{escape(collection_id)}</a>')
+        return self.shell("Compare revisions", "screen", body, crumbs=crumbs)
+
+    # Duplicates -------------------------------------------------------------
+
+    def duplicates_page(self) -> str:
+        pairs, groups = duplicate_review(self.server.database)
+        text, _ = self.notice("duplicates")
+        return self.shell("Duplicates", "duplicates", app_screens.duplicates_body(self.server.csrf_key, pairs, groups, text),
+                          subtitle="Make sure each story is counted once.")
+
+    def post_duplicate_pair(self) -> None:
+        form = self.read_form({"csrf", "candidate", "decision"}, 999)
+        if form is None:
+            return
+        if not form["candidate"].isascii() or not form["candidate"].isdigit() or len(form["candidate"]) > 9 \
+                or form["decision"] not in ("confirm", "reject"):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        message = decide_candidate(self.server.database, int(form["candidate"]), form["decision"] == "confirm")
+        self.redirect("/duplicates", "duplicates", message)
+
+    def duplicate_article(self, extra: set[str]) -> dict[str, str] | None:
+        form = self.read_form({"csrf", "article"} | extra, 4096)
+        if form is None:
+            return None
+        if not ARTICLE_PATH.fullmatch("/screen/" + form["article"]):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return None
+        return form
+
+    def post_duplicate_representative(self) -> None:
+        form = self.duplicate_article(set())
+        if form is None:
+            return
+        try:
+            message = set_representative(self.server.database, form["article"])
+        except LookupError:
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        self.redirect("/duplicates", "duplicates", message)
+
+    def post_duplicate_remove(self) -> None:
+        form = self.duplicate_article({"note"})
+        if form is None:
+            return
+        try:
+            message = remove_from_group(self.server.database, form["article"], form["note"].strip()[:500])
+        except LookupError:
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        self.redirect("/duplicates", "duplicates", message)
+
+    # Reports and snapshots --------------------------------------------------
+
+    def reports_page(self) -> str:
+        database = self.server.database
+        _, end, zone = period(database)
+        text, alert = self.notice("reports")
+        body = app_screens.reports_body(
+            self.server.csrf_key, current_totals(database), final_checks(database), snapshots(database),
+            f"{end:%B %-d, %Y}", local_today(zone) > end, text, alert)
+        return self.shell("Reports", "reports", body, subtitle="The Word table, the research log and finalizing the corpus.")
+
+    def post_snapshot_create(self) -> None:
+        form = self.read_form({"csrf", "kind", "acknowledgement"}, 16384)
+        if form is None:
+            return
+        if form["kind"] not in ("preliminary", "final"):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            snapshot_id = create_snapshot(self.server.database, form["kind"], form["acknowledgement"].replace("\r\n", "\n"))
+        except FinalizeError as error:
+            self.redirect("/reports#final-title", "reports", str(error), alert=True)
+            return
+        item = snapshot(self.server.database, snapshot_id)
+        self.redirect("/reports#snaps-title", "reports",
+                      f"{item.kind.capitalize()} snapshot {item.id} made: {item.articles} articles, {item.words:,} words.")
+
+    def snapshot_download(self, snapshot_id: int, name: str) -> None:
+        try:
+            item = snapshot(self.server.database, snapshot_id)
+        except LookupError:
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        if name == "outlet-table.docx":
+            self.download(snapshot_docx(self.server.database, snapshot_id),
+                          REPORT_FILES["/reports/outlet-table.docx"][0], f"outlet-table-{item.kind}-snapshot-{item.id}.docx")
+        else:
+            payload, _, _ = corpus_export(self.server.database, snapshot_id)
+            self.download(payload, "application/zip", f"corpus-{item.kind}-snapshot-{item.id}.zip")
