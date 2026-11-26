@@ -14,7 +14,7 @@ from .backup import BackupInfo
 from .layout import badge, hidden
 from .office import stamp
 from .research.workspace import QUEUES
-from .screening_screens import article_href, status_badge
+from .screening_screens import UNTITLED, article_href, status_badge
 
 
 def notice_html(text: str | None, alert: bool = False) -> str:
@@ -217,13 +217,23 @@ then makes a final snapshot. A snapshot never changes; making another one keeps 
 <p>The corpus export only includes article text where the route permits keeping and exporting text. Other articles are
 listed without their text, with the reason.</p></section>
 <section id="shortcuts" aria-labelledby="h-keys"><h2 id="h-keys">Keyboard shortcuts</h2>
-<p>On an article page, hold <kbd>Control</kbd> and <kbd>Option</kbd> (Safari and Chrome on a Mac), or <kbd>Alt</kbd> and
-<kbd>Shift</kbd> (Firefox), and press:</p>
+<p>On an article page, hold <kbd>Control</kbd> and <kbd>Option</kbd> on a Mac (in Safari, Firefox and Chrome alike), and
+press a key below. On Windows or Linux, hold <kbd>Alt</kbd> in Chrome, or <kbd>Alt</kbd> and <kbd>Shift</kbd> in Firefox.</p>
 <dl class="kv"><dt><kbd>I</kbd></dt><dd>Include at the current stage</dd><dt><kbd>D</kbd></dt><dd>Defer</dd>
 <dt><kbd>X</kbd></dt><dd>Exclude (choose a reason first)</dd><dt><kbd>U</kbd></dt><dd>Undo the last decision</dd>
 <dt><kbd>N</kbd></dt><dd>Next article</dd><dt><kbd>P</kbd></dt><dd>Previous article</dd></dl>
 <p class="muted small">Shortcuts need the modifier keys, so typing a note never triggers a decision. The next article opens only
 after the decision is saved.</p></section>
+<section id="browsers" aria-labelledby="h-browsers"><h2 id="h-browsers">Browsers</h2>
+<p>Research Collector opens in your default browser. It is designed for <strong>Safari</strong>, and <strong>Firefox</strong>
+and <strong>Google Chrome</strong> are supported too. Every page works the same in all three, with no add-ons.</p>
+<ul><li><strong>Downloads</strong> (reports, the research log and backups) go to your Downloads folder. Safari may ask
+whether to allow downloads from this site the first time: choose Allow. Firefox and Chrome show the file in their
+downloads list. Chrome may ask once to allow several downloads: choose Allow.</li>
+<li><strong>Opening the app again</strong> from Applications opens a new tab, signed in, in your default browser.
+Older tabs keep working.</li>
+<li>A copied page address does not work in a different browser, because the app signs in only through Applications.
+To switch browsers, make the other one your default and open the app from Applications again.</li></ul></section>
 <section aria-labelledby="h-recover"><h2 id="h-recover">If something goes wrong</h2>
 <ul>
 <li><strong>The page is blank or says the app is not running.</strong> Open Research Collector again from Applications.
@@ -239,7 +249,7 @@ try again. If it keeps happening, note the time and what you did, and tell Vivia
 <section aria-labelledby="h-limits"><h2 id="h-limits">Known limits of this version</h2>
 <ul><li>Publisher searching and downloading are off until permissions are confirmed.</li>
 <li>The duplicate and New Brunswick thresholds have not yet been calibrated on real articles.</li>
-<li>Tested in Chrome on Linux; Safari and Void's Mac still need to be tried.</li></ul></section>
+<li>Tested on Linux in Safari's engine (WebKit), Firefox and Chrome; Safari itself on Void's Mac is still to be tried.</li></ul></section>
 """
 
 
@@ -368,7 +378,7 @@ def library_body(filters, hits, total, outlets, years, terms, per_page: int) -> 
 <p style="grid-column:1/-1"><button type="submit">Search</button> <a class="button secondary" href="/library">Clear</a></p></div></form>"""
     rows = "".join(
         f"<tr><td class='mono'><a href='{article_href(h.row.collection_id)}'>{escape(h.row.collection_id)}</a></td>"
-        f"<td><a href='{article_href(h.row.collection_id)}'>{escape(h.row.headline)}</a>"
+        f"<td><a href='{article_href(h.row.collection_id)}'>{escape(h.row.headline or UNTITLED)}</a>"
         f"{f'<div class=small>{h.excerpt}</div>' if h.excerpt else ''}</td><td>{escape(h.row.outlet)}</td>"
         f"<td class='mono'>{escape(h.row.published or '—')}</td><td>{escape(QUEUES[h.row.queue])}"
         f"{'<br>' + status_badge(h.row.status) if h.row.status else ''}</td>"

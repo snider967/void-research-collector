@@ -50,14 +50,6 @@ def latest_config(connection: sqlite3.Connection) -> tuple[int, dict]:
     return config_id, json.loads(document)
 
 
-def latest_version(connection: sqlite3.Connection, article_id: int):
-    return connection.execute(
-        """SELECT id, body_text, completeness, content_sha256 FROM article_versions
-           WHERE article_id = ? ORDER BY revision DESC LIMIT 1""",
-        (article_id,),
-    ).fetchone()
-
-
 def set_publication_date(database: Path, collection_id: str, value: date | None, source: str = "researcher") -> None:
     """Record the article's original publication date and where it came from."""
     if source not in ("researcher", "extracted", "hint"):
@@ -167,16 +159,23 @@ def assess_all(database: Path) -> list[AssessmentSummary]:
             """SELECT collection_id, id, headline, published_date, published_date_source FROM articles
                WHERE project_id = 1 AND origin != 'foundation_demo' ORDER BY id"""
         ).fetchall()
-        return [_assess(connection, row[0], row[1:], now) for row in rows]
+        config = latest_config(connection)  # read once; the transaction keeps it fixed
+        return [_assess(connection, row[0], row[1:], now, config) for row in rows]
 
 
-def _assess(connection, collection_id, row, now) -> AssessmentSummary:
+def _assess(connection, collection_id, row, now, config=None) -> AssessmentSummary:
     article_id, headline, published, date_source = row
-    config_id, document = latest_config(connection)
+    config_id, document = config or latest_config(connection)
     rules, settings = document["approved_rules"], document["implementation_settings"]
     _check_code_versions(settings)
-    version = latest_version(connection, article_id)
-    version_id, body, completeness, digest = version if version else (None, None, None, None)
+    # The text itself is read only when the article needs a new assessment, so an
+    # unchanged collection is checked from small metadata alone.
+    version = connection.execute(
+        """SELECT id, completeness, content_sha256 FROM article_versions
+           WHERE article_id = ? ORDER BY revision DESC LIMIT 1""",
+        (article_id,),
+    ).fetchone()
+    version_id, completeness, digest = version if version else (None, None, None)
     algorithms = "+".join(settings[k] for k in ("matching_version", "language_version", "word_count_version"))
     inputs = sha256(json.dumps(
         [config_id, algorithms, digest, completeness, headline, published, date_source], ensure_ascii=False,
@@ -188,6 +187,9 @@ def _assess(connection, collection_id, row, now) -> AssessmentSummary:
     if existing:
         return AssessmentSummary(collection_id, existing[0], existing[1], json.loads(existing[2]), False)
 
+    body = connection.execute(
+        "SELECT body_text FROM article_versions WHERE id = ?", (version_id,)
+    ).fetchone()[0] if version_id is not None else None
     matcher = _MATCHERS.get(config_id)
     if matcher is None:
         matcher = _MATCHERS[config_id] = Matcher(criteria_terms(rules), settings, alias_texts(rules))

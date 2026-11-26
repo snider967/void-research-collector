@@ -61,16 +61,36 @@ def _excerpt(text: str, query: str, width: int = 120) -> str:
             + ("…" if end < len(text) else ""))
 
 
+def _latest_bodies(connection, article_ids) -> dict[int, str]:
+    bodies = {}
+    ids = list(article_ids)
+    for offset in range(0, len(ids), 500):
+        chunk = ids[offset:offset + 500]
+        bodies.update(connection.execute(
+            f"""SELECT v.article_id, v.body_text FROM article_versions AS v
+                JOIN (SELECT article_id, MAX(revision) AS revision FROM article_versions
+                      WHERE article_id IN ({",".join("?" * len(chunk))}) GROUP BY article_id) AS latest
+                  ON latest.article_id = v.article_id AND latest.revision = v.revision""", chunk).fetchall())
+    return bodies
+
+
 def search(database: Path, filters: Filters) -> tuple[list[Hit], int]:
+    """Filter on small metadata; read article text only where it is needed.
+
+    Text is scanned only when there is a search query (inside SQLite, through a
+    function that uses Python's own lower(), so matching is unchanged), and read
+    back only for the articles on the page being shown, for their excerpts.
+    """
     rows = queue_rows(database)
     query = filters.q.strip()[:MAX_QUERY]
+    needle = query.lower()
     with closing(connect(database)) as connection:
-        details = {}
-        for cid, slug, published, url, body in connection.execute(
-            """SELECT a.collection_id, a.source_slug, a.published_date, a.canonical_url,
-                      (SELECT body_text FROM article_versions WHERE article_id = a.id ORDER BY revision DESC LIMIT 1)
-               FROM articles AS a WHERE a.project_id = 1 AND a.origin != 'foundation_demo'"""):
-            details[cid] = (slug, published or "", url or "", body or "")
+        details = {
+            cid: (article_id, slug, published or "", url or "")
+            for article_id, cid, slug, published, url in connection.execute(
+                """SELECT a.id, a.collection_id, a.source_slug, a.published_date, a.canonical_url
+                   FROM articles AS a WHERE a.project_id = 1 AND a.origin != 'foundation_demo'""")
+        }
         with_term = None
         if filters.term:
             with_term = {row[0] for row in connection.execute(
@@ -79,21 +99,34 @@ def search(database: Path, filters: Filters) -> tuple[list[Hit], int]:
                    JOIN articles AS a ON a.id = s.article_id
                    WHERE k.term = ? AND s.id = (SELECT MAX(id) FROM assessments WHERE article_id = s.article_id)""",
                 (filters.term,))}  # starts from the term index; matches only the latest assessment, as before
+        body_match: set[int] = set()
+        if needle:
+            connection.create_function(
+                "rc_contains", 2, lambda body, part: body is not None and part in body.lower(), deterministic=True)
+            body_match = {row[0] for row in connection.execute(
+                """SELECT v.article_id FROM article_versions AS v
+                   JOIN (SELECT article_id, MAX(revision) AS revision FROM article_versions GROUP BY article_id) AS latest
+                     ON latest.article_id = v.article_id AND latest.revision = v.revision
+                   WHERE rc_contains(v.body_text, ?)""", (needle,))}
+        matched = []
+        for row in rows:
+            article_id, slug, published, url = details[row.collection_id]
+            if filters.outlet and slug != filters.outlet or filters.year and not published.startswith(filters.year):
+                continue
+            if filters.state and row.queue != filters.state or with_term is not None and row.collection_id not in with_term:
+                continue
+            if needle and needle not in row.headline.lower() and needle not in url.lower() and article_id not in body_match:
+                continue
+            matched.append((row, article_id))
+        total = len(matched)
+        start = (max(filters.page, 1) - 1) * PER_PAGE
+        page = matched[start:start + PER_PAGE]
+        bodies = _latest_bodies(connection, [article_id for _, article_id in page])
     hits = []
-    needle = query.lower()
-    for row in rows:
-        slug, published, url, body = details[row.collection_id]
-        if filters.outlet and slug != filters.outlet or filters.year and not published.startswith(filters.year):
-            continue
-        if filters.state and row.queue != filters.state or with_term is not None and row.collection_id not in with_term:
-            continue
-        if needle and needle not in row.headline.lower() and needle not in url.lower() and needle not in body.lower():
-            continue
-        in_body = bool(needle) and needle in body.lower()
-        hits.append(Hit(row, _excerpt(body, query if in_body else "")))
-    total = len(hits)
-    start = (max(filters.page, 1) - 1) * PER_PAGE
-    return hits[start:start + PER_PAGE], total
+    for row, article_id in page:
+        body = bodies.get(article_id) or ""
+        hits.append(Hit(row, _excerpt(body, query if article_id in body_match else "")))
+    return hits, total
 
 
 def versions(database: Path, collection_id: str) -> dict[int, str]:
