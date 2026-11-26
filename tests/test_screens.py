@@ -85,8 +85,10 @@ class ScreenTest(unittest.TestCase):
         response = result.getvalue().decode("utf-8")
         return HTTPStatus(int(response.split()[1])), response
 
-    def page(self):
-        status, page = self.request("GET", "/", headers={"Cookie": COOKIE})
+    PAGE = "/collect"
+
+    def page(self, path=None):
+        status, page = self.request("GET", path or self.PAGE, headers={"Cookie": COOKIE})
         self.assertEqual(status, HTTPStatus.OK)
         return page
 
@@ -210,6 +212,8 @@ class BulkLinkTest(ScreenTest):
 
 
 class ReferenceScreenTest(ScreenTest):
+    PAGE = "/reference"
+
     def test_template_download(self):
         status, response = self.request("GET", "/reference/template.csv", headers={"Cookie": COOKIE})
         self.assertEqual(status, HTTPStatus.OK)
@@ -276,7 +280,7 @@ class RetrievalScreenTest(ScreenTest):
         section = self.section()
         self.assertEqual(section.count("Downloading is off until the copyright librarian"), 3)
         self.assertEqual(section.count("Articles: No articles yet"), 3)  # the v0.1.0 demo record is not counted
-        self.assertEqual(self.retrieval("start")[1].split("Location: ")[1].split("\r\n")[0], "/#retrieval-synthetic")
+        self.assertEqual(self.retrieval("start")[1].split("Location: ")[1].split("\r\n")[0], "/collect#retrieval-synthetic")
         self.retrieval("cancel")
         self.assertIn("Not started", section)
         self.assertIn("Waiting to download: 3", section)

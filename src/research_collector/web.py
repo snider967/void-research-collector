@@ -10,7 +10,8 @@ from secrets import token_urlsafe
 from socketserver import TCPServer
 import sqlite3
 from threading import Thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
+import re
 
 from contextlib import closing
 from datetime import UTC, date, datetime
@@ -41,10 +42,20 @@ from .retrieval import (
 from .screens import (
     LinkPreview, ReferenceCheck, RetrievalRoute, bulk_links_panel, reference_panel, retrieval_panel,
 )
+from .layout import page as app_page
+from .research.assessment import assess_all, assess_article, set_publication_date
+from .research.duplicates import detect_duplicates
+from .research.screening import record_decision, save_note, undo as undo_decision
+from .research.workspace import QUEUES, article_view, queue_order, queue_rows
+from .screening_screens import article_href, article_page_body, queue_page_body
 from .uploads import UploadError, UploadedFile, boundary_of, parse_form_data
 
 MAX_UPLOAD_BYTES = 5_100_000
-FORM_POSTS = ("/quit", "/collection/demo", "/articles/manual-url", "/links/confirm", "/reference/clear", "/retrieval")
+FORM_POSTS = (
+    "/quit", "/collection/demo", "/articles/manual-url", "/links/confirm", "/reference/clear", "/retrieval",
+    "/screening/check", "/screening/decision", "/screening/undo", "/screening/note", "/screening/date",
+)
+ARTICLE_PATH = re.compile(r"/screen/([A-Z]{2,5}-[0-9]{6})")
 UPLOAD_POSTS = ("/links/preview", "/reference/check")
 # Offline adapters by (source, route). Publisher routes have none in this build.
 RETRIEVAL_ADAPTERS = {("synthetic", "sample-articles"): sample_retrieval}
@@ -157,8 +168,26 @@ class FoundationHandler(BaseHTTPRequestHandler):
         if not self.authenticated():
             self.respond(HTTPStatus.FORBIDDEN)
             return
-        if path.path == "/" and not path.query:
-            self.respond(HTTPStatus.OK, self.home())
+        query = parse_qs(path.query, keep_blank_values=True) if path.query else {}
+        queue = query.get("queue", [""])[0]
+        if set(query) - {"queue"} or any(len(v) != 1 for v in query.values()) or (queue and queue not in QUEUES):
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        pages = {
+            "/": self.overview_page, "/collect": self.collect_page, "/reference": self.reference_page,
+            "/sources": self.sources_page,
+        }
+        article = ARTICLE_PATH.fullmatch(path.path)
+        if path.path in pages and not path.query:
+            self.respond(HTTPStatus.OK, pages[path.path]())
+        elif path.path == "/screen":
+            self.respond(HTTPStatus.OK, self.screen_page(queue or "initial"))
+        elif article:
+            body = self.article_page(article.group(1), queue)
+            if body is None:
+                self.respond(HTTPStatus.NOT_FOUND, "<p>That article was not found.</p><p><a href='/screen'>Back to screening</a></p>")
+            else:
+                self.respond(HTTPStatus.OK, body)
         elif path.path == "/reference/template.csv" and not path.query:
             self.respond(
                 HTTPStatus.OK, template_csv(), "text/csv; charset=utf-8",
@@ -186,7 +215,9 @@ class FoundationHandler(BaseHTTPRequestHandler):
         handler = {
             "/links/preview": self.post_links_preview, "/links/confirm": self.post_links_confirm,
             "/reference/check": self.post_reference_check, "/reference/clear": self.post_reference_clear,
-            "/retrieval": self.post_retrieval,
+            "/retrieval": self.post_retrieval, "/screening/check": self.post_screening_check,
+            "/screening/decision": self.post_screening_decision, "/screening/undo": self.post_screening_undo,
+            "/screening/note": self.post_screening_note, "/screening/date": self.post_screening_date,
         }.get(self.path)
         if handler is not None:
             handler()
@@ -256,7 +287,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
         if length > MAX_UPLOAD_BYTES:
             self.respond(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                "<p>The file is larger than 5 MB. Split it into smaller files.</p><p><a href='/'>Return</a></p>",
+                "<p>The file is larger than 5 MB. Split it into smaller files.</p><p><a href='/collect'>Return</a></p>",
             )
             return None
         try:
@@ -308,11 +339,11 @@ class FoundationHandler(BaseHTTPRequestHandler):
             state["link_notice"] = f"{error} Nothing was saved."
         except sqlite3.Error:
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
-                         '<p>The links could not be checked.</p><p><a href="/#bulk-links">Return</a> and try again.</p>')
+                         '<p>The links could not be checked.</p><p><a href="/collect#bulk-links">Return</a> and try again.</p>')
             return
         else:
             state["link_preview"] = LinkPreview(token_urlsafe(16), origin, rows, outcomes)
-        self.respond(HTTPStatus.SEE_OTHER, Location="/#bulk-links")
+        self.respond(HTTPStatus.SEE_OTHER, Location="/collect#bulk-links")
 
     def post_links_confirm(self) -> None:
         form = self.read_form({"csrf", "token", "action"}, 999)
@@ -322,7 +353,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
         preview: LinkPreview | None = state.get("link_preview")
         if preview is None or not same_token(form["token"], preview.token) or form["action"] not in ("save", "discard"):
             state["link_notice"] = "That check is out of date. Nothing was saved. Check the links again."
-            self.respond(HTTPStatus.SEE_OTHER, Location="/#bulk-links")
+            self.respond(HTTPStatus.SEE_OTHER, Location="/collect#bulk-links")
             return
         del state["link_preview"]
         if form["action"] == "discard":
@@ -332,9 +363,9 @@ class FoundationHandler(BaseHTTPRequestHandler):
                 state["link_saved"] = save_links(self.server.database, preview.rows)
             except sqlite3.Error:
                 self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
-                             '<p>No links were saved.</p><p><a href="/#bulk-links">Return</a> and try again.</p>')
+                             '<p>No links were saved.</p><p><a href="/collect#bulk-links">Return</a> and try again.</p>')
                 return
-        self.respond(HTTPStatus.SEE_OTHER, Location="/#bulk-links")
+        self.respond(HTTPStatus.SEE_OTHER, Location="/collect#bulk-links")
 
     def post_reference_check(self) -> None:
         form = self.read_upload(set(), {"file"})
@@ -359,13 +390,13 @@ class FoundationHandler(BaseHTTPRequestHandler):
             state["reference_error"] = str(error)
         except sqlite3.Error:
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
-                         '<p>The list could not be checked.</p><p><a href="/#reference">Return</a> and try again.</p>')
+                         '<p>The list could not be checked.</p><p><a href="/reference">Return</a> and try again.</p>')
             return
         else:
             state["reference"] = ReferenceCheck(
                 upload.filename or "reference list", load, reference_sensitivity(load.items, found), publisher_found,
             )
-        self.respond(HTTPStatus.SEE_OTHER, Location="/#reference")
+        self.respond(HTTPStatus.SEE_OTHER, Location="/reference")
 
     def post_reference_clear(self) -> None:
         if self.read_form({"csrf"}, 999) is None:
@@ -373,7 +404,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
         state = self.screen_state()
         state.pop("reference", None)
         state.pop("reference_error", None)
-        self.respond(HTTPStatus.SEE_OTHER, Location="/#reference")
+        self.respond(HTTPStatus.SEE_OTHER, Location="/reference")
 
     def post_retrieval(self) -> None:
         form = self.read_form({"csrf", "action", "source", "job", "page"}, 999)
@@ -420,9 +451,9 @@ class FoundationHandler(BaseHTTPRequestHandler):
                 change_state(database, job.id, action, now, expected_checkpoint=checkpoint)
         except (sqlite3.Error, RuntimeError, LookupError):
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
-                         '<p>The download change could not be saved.</p><p><a href="/#retrieval">Return</a> and try again.</p>')
+                         '<p>The download change could not be saved.</p><p><a href="/collect#retrieval">Return</a> and try again.</p>')
             return
-        self.respond(HTTPStatus.SEE_OTHER, Location=f"/#retrieval-{route[1]}")
+        self.respond(HTTPStatus.SEE_OTHER, Location=f"/collect#retrieval-{route[1]}")
 
     def retrieval_routes_view(self) -> list[RetrievalRoute]:
         views = []
@@ -452,11 +483,11 @@ class FoundationHandler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             self.respond(
                 HTTPStatus.SERVICE_UNAVAILABLE,
-                '<p>The link could not be saved.</p><p><a href="/#add-link">Return</a> and try again.</p>',
+                '<p>The link could not be saved.</p><p><a href="/collect#add-link">Return</a> and try again.</p>',
             )
             return
         self.server.notice = result.message
-        self.respond(HTTPStatus.SEE_OTHER, Location="/#add-link")
+        self.respond(HTTPStatus.SEE_OTHER, Location="/collect#add-link")
 
     def post_rehearsal(self) -> None:
         form = self.read_form({"csrf", "action", "run", "page"}, 999)
@@ -486,10 +517,10 @@ class FoundationHandler(BaseHTTPRequestHandler):
             self.respond(
                 HTTPStatus.SERVICE_UNAVAILABLE,
                 '<p>The collection change could not be saved.</p>'
-                '<p><a href="/#collection">Return to the collection test</a> and try again.</p>',
+                '<p><a href="/collect#collection">Return to the collection test</a> and try again.</p>',
             )
             return
-        self.respond(HTTPStatus.SEE_OTHER, Location="/#collection")
+        self.respond(HTTPStatus.SEE_OTHER, Location="/collect#collection")
 
     def rehearsal_panel(self) -> str:
         detail = current_detail(self.server.database)
@@ -609,41 +640,204 @@ class FoundationHandler(BaseHTTPRequestHandler):
         return f"""<section id="sources-routes" aria-labelledby="routes-title">
 <h2 id="routes-title">Sources, permissions and coverage</h2>
 <p>Internet routes stay off in this build until route-specific guidance is recorded.</p>
-<table><thead><tr><th scope="col">Source</th><th scope="col">Route</th><th scope="col">Access</th>
+<div class='table-wrap'><table><thead><tr><th scope="col">Source</th><th scope="col">Route</th><th scope="col">Access</th>
 <th scope="col">Permission</th><th scope="col">Study months searched</th></tr></thead>
-<tbody>{"".join(rows)}</tbody></table>
+<tbody>{"".join(rows)}</tbody></table></div>
 <p>{escape(LIMITATION)}</p></section>"""
 
-    def home(self) -> str:
+    def shell(self, title: str, active: str, body: str, **extra) -> str:
+        try:
+            rows = queue_rows(self.server.database)
+        except sqlite3.Error:
+            rows = []
+        waiting = sum(1 for row in rows if row.queue in ("initial", "fulltext"))
+        return app_page(title=title, active=active, csrf=self.server.csrf_key, body=body,
+                        counts={"screen": waiting}, **extra)
+
+    def study_sources_card(self) -> str:
         outlets, (collection_id, headline) = read_foundation(self.server.database)
         outlet_list = "".join(f"<li>{escape(outlet)}</li>" for outlet in outlets)
-        return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Research Collector</title>
-<style>
-body {{ background:#f7f6f2;color:#253a32;font:1.05rem/1.6 system-ui,sans-serif;margin:0 }}
-main {{ max-width:52rem;margin:clamp(2rem,8vw,6rem) auto;padding:0 1.5rem }}
-section {{ border-block:1px solid #a3afa8;padding:1rem 0;margin:2rem 0 }}
-table {{ border-collapse:collapse;font-size:.92rem }} th, td {{ border-bottom:1px solid #a3afa8;padding:.3rem .5rem;text-align:left;vertical-align:top }}
-input, select, textarea {{ font:inherit }} caption {{ text-align:left;font-weight:600;padding:.3rem 0 }}
-.wrap {{ overflow-wrap:anywhere }} button.secondary {{ background:#e4e8e5;color:#253a32 }}
-details summary {{ cursor:pointer }}
-button {{ background:#35594c;color:white;font:inherit;padding:.55rem 1rem;border:0;border-radius:.3rem;margin:0 .5rem .5rem 0 }}
-:focus-visible {{ outline:3px solid #253a32;outline-offset:4px }}
-</style></head><body><main>
-<h1>Research Collector</h1>
-<p>Development build · Synthetic data only</p>
-<p>The local database is ready. Publisher collection is disabled in this build.</p>
-<section aria-labelledby="sources"><h2 id="sources">Study sources</h2><ul>{outlet_list}</ul>
-<p><strong>Test record</strong> {escape(collection_id)} · {escape(headline)}</p></section>
-{self.rehearsal_panel()}
-{self.manual_link_panel()}
-{self.bulk_links_section()}
-{self.retrieval_section()}
-{self.reference_section()}
-{self.sources_panel()}
-<form action="/quit" method="post"><input type="hidden" name="csrf" value="{self.server.csrf_key}">
-<button type="submit">Quit Research Collector</button></form>
-<p>Closing this tab leaves the app running.</p>
-</main></body></html>"""
+        return f"""<section aria-labelledby="sources"><h2 id="sources">Study sources</h2>
+<p>The three outlets in the study. Sample articles are for practice and are never counted.</p>
+<ul class="plain">{outlet_list}</ul>
+<p class="muted small">Test record {escape(collection_id)} · {escape(headline)}</p></section>"""
+
+    def overview_page(self) -> str:
+        rows = queue_rows(self.server.database)
+        count = lambda *queues: sum(1 for row in rows if row.queue in queues)
+        stats = (
+            ("Articles saved", len(rows), "Links and sample articles", "/collect"),
+            ("Initial screening", count("initial", "initial_deferred"),
+             f"{count('to_check')} not checked yet" if count("to_check") else "Waiting for a decision",
+             "/screen?queue=to_check" if count("to_check") and not count("initial") else "/screen?queue=initial"),
+            ("Full-text screening", count("fulltext", "fulltext_deferred"), "Waiting for a decision", "/screen?queue=fulltext"),
+            ("Included", count("included"), "With a research ID", "/screen?queue=included"),
+        )
+        cards = "".join(
+            f'<a class="stat" href="{href}"><div class="label">{escape(label)}</div><div class="value">{value}</div>'
+            f'<div class="hint">{escape(hint)}</div></a>'
+            for label, value, hint, href in stats
+        )
+        body = f"""<div class="banner"><strong>Publisher downloading is off.</strong> It stays off until the copyright librarian's
+guidance is recorded. You can save links you find yourself and practise with the sample source.</div>
+<div class="grid stats">{cards}</div>
+<div class="grid two">
+<section aria-labelledby="start-title"><h2 id="start-title">What you can do now</h2>
+<ul class="plain">
+<li><a href="/collect#add-link">Save an article link</a><br><span class="muted small">One at a time, or many from a file.</span></li>
+<li><a href="/screen">Screen articles</a><br><span class="muted small">Initial and full-text decisions, with undo.</span></li>
+<li><a href="/reference">Check your reference list</a><br><span class="muted small">Make sure the list is ready for the coverage check.</span></li>
+</ul></section>
+{self.study_sources_card()}</div>
+<p class="muted small">The local database is ready. Publisher collection is disabled in this build.</p>"""
+        return self.shell("Overview", "overview", body, subtitle="Development build · Synthetic data only")
+
+    def collect_page(self) -> str:
+        body = (self.manual_link_panel() + self.bulk_links_section() + self.retrieval_section()
+                + self.rehearsal_panel())
+        return self.shell("Collect", "collect", body, subtitle="Save article links and download text where it is permitted.")
+
+    def reference_page(self) -> str:
+        return self.shell("Reference list", "reference", self.reference_section(),
+                          subtitle="Your own list of articles, used to measure how well the search finds them.")
+
+    def sources_page(self) -> str:
+        return self.shell("Sources", "sources", self.study_sources_card() + self.sources_panel(),
+                          subtitle="What each route may do, and how much of the study period it has searched.")
+
+    def screen_page(self, queue: str) -> str:
+        body = queue_page_body(self.server.csrf_key, queue_rows(self.server.database), queue,
+                               self.screen_state().pop("screen_notice", None))
+        return self.shell("Screen", "screen", body, subtitle="Two stages: initial screening, then full text.")
+
+    def article_page(self, collection_id: str, queue: str) -> str | None:
+        try:
+            view = article_view(self.server.database, collection_id)
+        except LookupError:
+            return None
+        queue = queue or view.queue
+        order = queue_order(queue_rows(self.server.database), queue)
+        position = previous_id = next_id = None
+        if collection_id in order:
+            index = order.index(collection_id)
+            position = (index + 1, len(order))
+            previous_id = order[index - 1] if index else None
+            next_id = order[index + 1] if index + 1 < len(order) else None
+        elif order:
+            next_id = order[0]  # this article has left the queue: offer the next one waiting
+        body = article_page_body(self.server.csrf_key, view, queue, position, previous_id, next_id,
+                                 self.screen_state().pop("screen_notice", None))
+        crumbs = f'<a href="/screen?queue={quote(queue)}">Screen</a> › {escape(QUEUES[queue])}'
+        return self.shell(collection_id, "screen", body, crumbs=crumbs)
+
+    def screening_form(self, extra: set[str]) -> dict[str, str] | None:
+        form = self.read_form({"csrf", "article", "queue"} | extra, 16384)
+        if form is None:
+            return None
+        if not ARTICLE_PATH.fullmatch("/screen/" + form["article"]) or (form["queue"] and form["queue"] not in QUEUES):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return None
+        return form
+
+    def back_to_article(self, form: dict[str, str], notice: str) -> None:
+        self.screen_state()["screen_notice"] = notice
+        self.respond(HTTPStatus.SEE_OTHER, Location=article_href(form["article"], form["queue"] or None))
+
+    def post_screening_check(self) -> None:
+        if self.read_form({"csrf"}, 999) is None:
+            return
+        try:
+            results = assess_all(self.server.database)
+            report = detect_duplicates(self.server.database)
+        except (sqlite3.Error, RuntimeError) as error:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                         f"<p>The articles could not be checked. {escape(str(error))}</p><p><a href='/screen'>Return</a></p>")
+            return
+        new = sum(1 for r in results if r.created)
+        message = f"Checked {len(results)} article{'' if len(results) == 1 else 's'}; {new} had new results."
+        if report.exact_grouped:
+            message += f" {report.exact_grouped} exact cop{'y was' if report.exact_grouped == 1 else 'ies were'} grouped."
+        if report.near_proposed:
+            message += f" {report.near_proposed} possible near cop{'y' if report.near_proposed == 1 else 'ies'} found."
+        self.screen_state()["screen_notice"] = message + " No decisions were made."
+        self.respond(HTTPStatus.SEE_OTHER, Location="/screen")
+
+    def post_screening_decision(self) -> None:
+        form = self.screening_form({"stage", "action", "reason", "detail"})
+        if form is None:
+            return
+        if form["stage"] not in ("initial", "fulltext") or form["action"] not in ("include", "exclude", "defer"):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            result = record_decision(self.server.database, form["article"], form["stage"], form["action"],
+                                     form["reason"] or None, form["detail"])
+        except LookupError:
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        except sqlite3.Error:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, "<p>The decision was not saved.</p><p><a href='/screen'>Return</a></p>")
+            return
+        message = result.message
+        if result.status == "recorded":
+            stage = "initial screening" if form["stage"] == "initial" else "full-text screening"
+            done = {"include": "included", "exclude": "excluded", "defer": "deferred"}[form["action"]]
+            message = f"{form['article']} {done} at {stage}."
+            if form["stage"] == "initial" and form["action"] == "include":
+                message += " It is now waiting for full-text screening."
+            if result.research_id:
+                message += f" Its research ID is {result.research_id}."
+            message += " You can undo this below."
+        self.back_to_article(form, message)
+
+    def post_screening_undo(self) -> None:
+        form = self.screening_form({"stage"})
+        if form is None:
+            return
+        if form["stage"] not in ("initial", "fulltext"):
+            self.respond(HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            result = undo_decision(self.server.database, form["article"], form["stage"])
+        except LookupError:
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        except sqlite3.Error:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, "<p>Nothing was undone.</p><p><a href='/screen'>Return</a></p>")
+            return
+        self.back_to_article(form, result.message)
+
+    def post_screening_note(self) -> None:
+        form = self.screening_form({"note"})
+        if form is None:
+            return
+        try:
+            changed = save_note(self.server.database, form["article"], form["note"].replace("\r\n", "\n"))
+        except LookupError:
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        except sqlite3.Error:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, "<p>The note was not saved.</p><p><a href='/screen'>Return</a></p>")
+            return
+        self.back_to_article(form, "Note saved." if changed else "The note had no changes.")
+
+    def post_screening_date(self) -> None:
+        form = self.screening_form({"date"})
+        if form is None:
+            return
+        try:
+            value = date.fromisoformat(form["date"]) if form["date"] else None
+        except ValueError:
+            self.back_to_article(form, "Enter the date as year, month and day. Nothing was changed.")
+            return
+        try:
+            set_publication_date(self.server.database, form["article"], value)
+            assess_article(self.server.database, form["article"])
+        except LookupError:
+            self.respond(HTTPStatus.NOT_FOUND)
+            return
+        except (sqlite3.Error, RuntimeError):
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, "<p>The date was not saved.</p><p><a href='/screen'>Return</a></p>")
+            return
+        self.back_to_article(form, ("Publication date saved" if value else "Publication date cleared")
+                             + " and the article was checked again.")

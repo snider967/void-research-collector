@@ -170,7 +170,7 @@ class FoundationTest(unittest.TestCase):
         self.assertEqual((run.state, run.checkpoint, run.candidates, run.observations), ("complete", 2, 3, 4))
         self.collection_post("start", 0, 0)
         self.assertEqual(current_rehearsal(self.database), run)
-        _, response = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        _, response = self.request("GET", "/collect", headers={"Cookie": "rc_test=session"})
         self.assertIn("Test run complete", response)
         self.assertIn("Pages processed 2 · Candidate URLs 3 · Discovery records 4", response)
 
@@ -225,15 +225,15 @@ class FoundationTest(unittest.TestCase):
         self.server.notice = None
         status, _ = self.manual_link_post("global", "https://globalnews.ca/news/1/story/", "A story")
         self.assertEqual(status, HTTPStatus.SEE_OTHER)
-        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        _, page = self.request("GET", "/collect", headers={"Cookie": "rc_test=session"})
         self.assertIn("Saved as ART-000001. Its text has not been retrieved.", page)
         self.manual_link_post("synthetic", "https://examples.invalid/story/é", "Café story")
-        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        _, page = self.request("GET", "/collect", headers={"Cookie": "rc_test=session"})
         self.assertIn("Saved as ART-000002", page)
-        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        _, page = self.request("GET", "/collect", headers={"Cookie": "rc_test=session"})
         self.assertNotIn("Saved as ART-000002", page)  # notices show once
         self.manual_link_post("global", "https://example.invalid/not-global/")
-        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        _, page = self.request("GET", "/collect", headers={"Cookie": "rc_test=session"})
         self.assertIn("not on a website for the selected source", page)
 
     def test_manual_link_form_rejects_bad_requests(self):
@@ -254,7 +254,7 @@ class FoundationTest(unittest.TestCase):
     def test_home_shows_routes_permissions_and_coverage_limitation(self):
         initialize(self.database)
         self.server.notice = None
-        _, page = self.request("GET", "/", headers={"Cookie": "rc_test=session"})
+        _, page = self.request("GET", "/sources", headers={"Cookie": "rc_test=session"})
         self.assertIn("Sources, permissions and coverage", page)
         self.assertIn("Waiting for guidance", page)
         self.assertIn("Permitted for saving links. Other uses waiting for guidance", page)
