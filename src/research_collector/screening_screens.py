@@ -13,6 +13,9 @@ from .research.criteria import GROUP_LABELS
 from .research.screening import REASON_LABELS, STAGE_LABELS
 from .research.workspace import QUEUES, STATUS_LABELS, ArticleView, QueueRow
 
+# Shown where a saved link has no headline yet (links can be saved without a title).
+UNTITLED = "Untitled (no headline saved)"
+
 STATUS_TONES = {"meets_criteria": "ok", "needs_review": "warn", "mismatch": "bad", "unresolved": ""}
 QUEUE_HINTS = {
     "initial": "Decide whether each article should go on to full-text screening.",
@@ -54,7 +57,7 @@ def queue_page_body(csrf: str, rows: list[QueueRow], queue: str, notice: str | N
     if shown:
         body_rows = "".join(
             f"<tr><td class='mono'><a href='{article_href(row.collection_id, queue)}'>{escape(row.collection_id)}</a></td>"
-            f"<td><a href='{article_href(row.collection_id, queue)}'>{escape(row.headline)}</a></td>"
+            f"<td><a href='{article_href(row.collection_id, queue)}'>{escape(row.headline or UNTITLED)}</a></td>"
             f"<td>{escape(row.outlet)}</td><td class='mono'>{escape(row.published or '—')}</td>"
             f"<td>{status_badge(row.status)}</td><td class='mono'>{escape(row.research_id or '')}</td></tr>"
             for row in shown
@@ -261,7 +264,8 @@ def article_page_body(
     original = (
         f'<a href="{escape(view.url)}" rel="noreferrer noopener" target="_blank">Open original ↗</a>' if view.url else ""
     )
-    headline = _highlight(view.headline, "headline", view).removeprefix("<p>").removesuffix("</p>")
+    headline = (_highlight(view.headline, "headline", view).removeprefix("<p>").removesuffix("</p>")
+                if view.headline else escape(UNTITLED))
     fulltext_keys = bool(view.initial and view.initial.action == "include")
     newer = ""
     if view.included_revision and view.version_revision and view.included_revision != view.version_revision:

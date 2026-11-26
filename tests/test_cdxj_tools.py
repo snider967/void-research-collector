@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_cdxj_capture import find_captures  # noqa: E402
 from plan_cdxj_ranges import IndexRange, plan_ranges  # noqa: E402
 import probe_cdxj_static  # noqa: E402
+import probe_reference_list  # noqa: E402
 
 URL = "https://example.invalid/story/"
 KEY = "invalid,example)/story"
@@ -151,6 +152,93 @@ class StaticProbeTest(unittest.TestCase):
 
     def test_probe_url_variants_cover_scheme_host_and_slash(self):
         self.assertEqual(len(set(probe_cdxj_static.URL_VARIANTS)), 8)
+
+
+class ReferenceProbeTest(unittest.TestCase):
+    """The whole-list probe, on an invented summary and invented index blocks. No network."""
+
+    REFERENCE = (
+        "ref_id,outlet,url,headline,publication_date\r\n"
+        "R1,Global News,https://globalnews.ca/news/111/invented-one/,A,2023-05-01\r\n"
+        "R2,Global News,https://www.globalnews.ca/news/222/invented-two,B,2024-02-01\r\n"
+        "R3,CBC News,https://www.cbc.ca/news/canada/new-brunswick/invented-1.333,C,2023-09-09\r\n"
+        "R4,CTV News,not a link,D,2024-01-01\r\n"
+        "R5,CTV News,,E,2024-01-01\r\n"
+    ).encode()
+
+    def test_keys_and_variants_match_the_one_url_pilot(self):
+        url = "https://globalnews.ca" + probe_cdxj_static.PATH + "/"
+        self.assertEqual(probe_reference_list.keys_for(url), (probe_cdxj_static.URL_KEY, probe_cdxj_static.URL_KEY + "/"))
+        self.assertEqual(set(probe_reference_list.variants_for(url)), set(probe_cdxj_static.URL_VARIANTS))
+        self.assertEqual(probe_reference_list.url_key("HTTP://WWW.CBC.CA/News/A?b=2&a=1#x"), "ca,cbc)/news/a?a=1&b=2")
+        self.assertEqual(probe_reference_list.keys_for("https://www.cbc.ca/"), ("ca,cbc)/",))
+        for bad in ("ftp://cbc.ca/x", "https:///x", "notaurl"):
+            with self.assertRaises(ValueError):
+                probe_reference_list.url_key(bad)
+
+    def test_plan_reads_the_list_and_never_touches_the_network(self):
+        rows = probe_reference_list.read_reference(self.REFERENCE)
+        self.assertEqual([r["ref_id"] for r in rows], ["R1", "R2", "R3", "R4"])  # blank link skipped
+        self.assertIn("problem", rows[3])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "reference.csv"
+            path.write_bytes(self.REFERENCE)
+            from io import StringIO
+            from unittest.mock import patch
+            with patch("urllib.request.urlopen", side_effect=AssertionError("network used")), \
+                    patch("sys.stdout", new=StringIO()) as out:
+                self.assertEqual(probe_reference_list.main([str(path), "--collection", "CC-MAIN-2023-23"]), 0)
+            result = json.loads(out.getvalue())
+        self.assertEqual((result["usable"], len(result["problems"])), (3, 1))
+        self.assertEqual(result["max_summary_requests"], 16 + 16 * 3)
+        self.assertEqual(result["max_block_bytes"], 3 * probe_cdxj_static.MAX_SHARD_BYTES)
+        with self.assertRaises(SystemExit), patch("sys.stderr", new=StringIO()):
+            probe_reference_list.main([str(path), "--collection", "../etc"])
+
+    def test_live_run_finds_captures_shares_blocks_and_counts_by_outlet(self):
+        rows = probe_reference_list.read_reference(self.REFERENCE)
+        keys = sorted({k for r in rows if "keys" in r for k in r["keys"]} | {f"ca,cbc)/news/{n:04d}" for n in range(300)}
+                      | {f"ca,globalnews)/news/{n:04d}" for n in range(300)})
+        lines = {key: cdxj_line(f"https://{key}", key=key) for key in keys}
+        # R1 is captured; R2 and R3 are absent from their blocks.
+        lines["ca,globalnews)/news/111/invented-one"] = cdxj_line(
+            "https://globalnews.ca/news/111/invented-one/", key="ca,globalnews)/news/111/invented-one")
+        lines.pop("ca,globalnews)/news/222/invented-two")
+        lines.pop("ca,globalnews)/news/222/invented-two/")
+        lines.pop("ca,cbc)/news/canada/new-brunswick/invented-1.333")
+        lines.pop("ca,cbc)/news/canada/new-brunswick/invented-1.333/")
+        blocks, summary, offset = {}, [], 0
+        ordered = sorted(lines)
+        for index in range(0, len(ordered), 20):
+            chunk = ordered[index:index + 20]
+            data = gzip.compress("".join(lines[k] for k in chunk).encode())
+            blocks[offset] = data
+            summary.append(f"{chunk[0]} 20230101000000\tcdx-00001.gz\t{offset}\t{len(data)}\t{index}\n")
+            offset += len(data)
+        summary_bytes = "".join(summary).encode()
+        calls = []
+
+        def fetch(base, name, start, stop, total=None, etag=None):
+            calls.append((name, start))
+            return summary_bytes[start:stop] if name == "cluster.idx" else blocks[start][: stop - start]
+
+        result = probe_reference_list.run_live(rows, "CC-MAIN-2023-23", 32, fetch_range=fetch,
+                                               identity=lambda base, collection: (len(summary_bytes), "etag"))
+        by_ref = {r["ref_id"]: r["result"] for r in result["results"]}
+        self.assertEqual(by_ref, {"R1": "capture_found", "R2": "no_match_in_selected_blocks",
+                                  "R3": "no_match_in_selected_blocks", "R4": "not_checked"})
+        self.assertEqual(result["by_outlet"]["Global News"], {"checked": 2, "found": 1})
+        self.assertEqual(result["by_outlet"]["CBC News"], {"checked": 1, "found": 0})
+        block_reads = [c for c in calls if c[0] != "cluster.idx"]
+        self.assertEqual(len(block_reads), len(set(block_reads)))  # a block shared by two links is read once
+        self.assertLessEqual(result["summary_requests"], 16 + 16 * 3)
+        # A byte budget smaller than one block stops that link as "untestable", never an unbounded read.
+        from unittest.mock import patch
+        with patch.object(probe_cdxj_static, "MAX_SHARD_BYTES", 100):
+            small = probe_reference_list.run_live(rows, "CC-MAIN-2023-23", 1, fetch_range=fetch,
+                                                  identity=lambda base, collection: (len(summary_bytes), "etag"))
+        self.assertEqual({r["result"] for r in small["results"]}, {"untestable", "not_checked"})
+        self.assertEqual(small["block_bytes"], 0)
 
 
 if __name__ == "__main__":

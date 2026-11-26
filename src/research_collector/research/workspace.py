@@ -129,7 +129,7 @@ def queue_rows(database: Path) -> list[QueueRow]:
     for article_id, cid, outlet, headline, published in articles:
         initial, fulltext = decisions.get((article_id, "initial")), decisions.get((article_id, "fulltext"))
         rows.append(QueueRow(
-            cid, outlet, headline, published, statuses.get(article_id),
+            cid, outlet, headline or "", published, statuses.get(article_id),
             _queue(article_id in statuses, initial, fulltext), research.get(article_id),
         ))
     return rows
@@ -151,7 +151,7 @@ def article_view(database: Path, collection_id: str) -> ArticleView:
         if row is None:
             raise LookupError("unknown collection ID")
         article_id = row[0]
-        view = ArticleView(collection_id, row[1], row[2], row[3], row[4], row[5], row[6], None, None, None, None)
+        view = ArticleView(collection_id, row[1], row[2], row[3] or "", row[4], row[5], row[6], None, None, None, None)
         version = connection.execute(
             """SELECT id, body_text, completeness, revision FROM article_versions
                WHERE article_id = ? ORDER BY revision DESC LIMIT 1""",

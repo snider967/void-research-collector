@@ -51,9 +51,10 @@ def read_range(base_url, name, start, stop, *, total=None, etag=None):
 
 
 class Summary:
-    def __init__(self, size, fetch):
+    def __init__(self, size, fetch, max_requests=MAX_SUMMARY_REQUESTS):
         self.size = size
         self.fetch = fetch
+        self.max_requests = max_requests
         self.requests = 0
         self.windows = []
 
@@ -63,7 +64,7 @@ class Summary:
             if row is not None:
                 return row
 
-        if self.requests == MAX_SUMMARY_REQUESTS:
+        if self.requests >= self.max_requests:
             raise ValueError("summary request budget reached")
         start = max(0, position - WINDOW_RADIUS)
         stop = min(self.size, position + WINDOW_RADIUS)

@@ -169,6 +169,40 @@ class LibraryAndCompareTest(PageTest):
             self.assertEqual(self.get(bad)[0], HTTPStatus.NOT_FOUND, bad)
         self.assertNotIn("<script", self.page("/library?q=%3Cscript%3E"))
 
+    def test_links_saved_without_a_title_show_everywhere(self):
+        # Pasted links have no title. These pages used to fail with an error for them.
+        cid = self.article(text="", headline=None)
+        self.article(headline="Moncton story")
+        for path in ("/screen?queue=to_check", "/library", "/library?q=examples", f"/screen/{cid}", "/reports",
+                     "/duplicates", "/"):
+            status, page = self.get(path)
+            self.assertEqual(status, HTTPStatus.OK, path)
+        self.assertIn("Untitled (no headline saved)", self.page("/screen?queue=to_check"))
+        self.assertIn("Untitled (no headline saved)", self.page("/library"))
+        self.assertIn("Untitled (no headline saved)", self.page(f"/screen/{cid}"))
+
+    def test_search_reads_only_what_it_needs_and_matches_as_before(self):
+        # Non-ASCII case folding uses Python's lower(), as before; excerpts come from the latest revision.
+        first = self.article("Élèves à MONCTON parlent de l'École. " * 3, "First")
+        import_manual_text(self.database, first, "Une révision sans le mot. " * 3, True)
+        for n in range(3):
+            self.article(f"Story {n} about Fredericton schools. " * 3, f"Story {n}")
+        self.assertIn("No articles found", self.page("/library?q=%C3%A9cole"))  # only the old revision had it
+        self.assertIn("1 article found", self.page("/library?q=R%C3%89VISION"))
+        page = self.page("/library?q=FREDERICTON")
+        self.assertIn("3 articles found", page)
+        self.assertEqual(page.count("<mark>Fredericton</mark>"), 3)
+        self.assertIn("1 article found", self.page("/library?q=first"))  # headline only, no excerpt mark
+        from research_collector import library
+        with patch.object(library, "PER_PAGE", 2):
+            hits, total = library.search(self.database, library.Filters(q="fredericton"))
+            self.assertEqual((len(hits), total), (2, 3))
+            hits, total = library.search(self.database, library.Filters(q="fredericton", page=2))
+            self.assertEqual((len(hits), total), (1, 3))
+            self.assertIn("<mark>Fredericton</mark>", hits[0].excerpt)
+            hits, _ = library.search(self.database, library.Filters())
+            self.assertTrue(all(hit.excerpt and "<mark>" not in hit.excerpt for hit in hits))
+
     def test_compare_revisions_and_warning_when_included_version_is_old(self):
         cid = self.article()
         self.form("/screening/check")
@@ -194,7 +228,12 @@ class LibraryAndCompareTest(PageTest):
         page = self.page(f"/screen/{cid}")
         self.assertEqual(page.count('accesskey="i"'), 1)
         self.assertIn('value="include" class="success" accesskey="i">Include in study', page)
-        self.assertIn('id="shortcuts"', self.page("/help"))
+        help_page = self.page("/help")
+        self.assertIn('id="shortcuts"', help_page)
+        self.assertIn('id="browsers"', help_page)
+        for name in ("Safari", "Firefox", "Google Chrome"):
+            self.assertIn(name, help_page)
+        self.assertIn("on a Mac (in Safari, Firefox and Chrome alike)", help_page)
 
 
 class ReportsPageTest(PageTest):
