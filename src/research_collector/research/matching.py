@@ -39,17 +39,39 @@ class Match:
     note: str | None = None
 
 
-def normalize_with_map(text: str) -> tuple[str, list[int]]:
-    """Normalize character by character and map each output character to its source offset."""
-    out: list[str] = []
-    offsets: list[int] = []
-    for index, character in enumerate(text):
+_PIECES: dict[str, str] = {}  # character -> its normalized form; a pure function, so it is cached
+
+
+def _piece(character: str) -> str:
+    piece = _PIECES.get(character)
+    if piece is None:
         piece = unicodedata.normalize("NFKC", character).translate(DASHES).translate(APOSTROPHES)
-        piece = piece.translate(SPACES).casefold()
-        for produced in piece:
-            out.append(produced)
-            offsets.append(index)
-    return "".join(out), offsets
+        piece = _PIECES[character] = piece.translate(SPACES).casefold()
+    return piece
+
+
+_RECENT: dict[str, tuple[str, tuple[int, ...]]] = {}  # the last few texts; geography re-reads the same fields
+
+
+def normalize_with_map(text: str) -> tuple[str, tuple[int, ...]]:
+    """Normalize character by character and map each output character to its source offset."""
+    result = _RECENT.get(text)
+    if result is None:
+        if len(_RECENT) >= 4:
+            _RECENT.clear()
+        result = _RECENT[text] = _normalize(text)
+    return result
+
+
+def _normalize(text: str) -> tuple[str, tuple[int, ...]]:
+    pieces = [_PIECES.get(character) or _piece(character) for character in text]
+    normalized = "".join(pieces)
+    if len(normalized) == len(text) and all(len(piece) == 1 for piece in pieces):
+        return normalized, tuple(range(len(text)))
+    offsets: list[int] = []
+    for index, piece in enumerate(pieces):
+        offsets.extend([index] * len(piece))
+    return normalized, tuple(offsets)
 
 
 def _term_pattern(term: str) -> re.Pattern:
@@ -119,6 +141,19 @@ class Matcher:
             (term, normalize_with_map(term.text)[0]) for term in self.terms
             if fuzzy["enabled"] and not _is_exact_only(term.text) and term.text not in self.aliases
         ]
+        self._fuzzy_cache: dict[str, tuple] = {}  # word -> the fuzzy terms it is close to
+
+    def _close_terms(self, candidate: str) -> tuple:
+        close = self._fuzzy_cache.get(candidate)
+        if close is None:
+            close = tuple(
+                term for term, form in self.fuzzy_terms
+                if abs(len(form) - len(candidate)) <= 1 and fuzzy_close(form, candidate)
+            )
+            if len(self._fuzzy_cache) > 200_000:
+                self._fuzzy_cache.clear()
+            self._fuzzy_cache[candidate] = close
+        return close
 
     def find(self, fields: dict[str, str | None]) -> list[Match]:
         matches: list[Match] = []
@@ -163,12 +198,13 @@ class Matcher:
 
     def _fuzzy(self, field, text, normalized, offsets) -> list[Match]:
         found = []
+        if not self.fuzzy_terms:
+            return found
         for word in WORD.finditer(normalized):
             candidate = word.group()
             if candidate in self.all_term_forms or not candidate.isalpha():
                 continue
-            for term, form in self.fuzzy_terms:
-                if abs(len(form) - len(candidate)) <= 1 and fuzzy_close(form, candidate):
+            for term in self._close_terms(candidate):
                     start, end = offsets[word.start()], offsets[word.end() - 1] + 1
                     found.append(Match(term.group, term.source_entry, term.text, field, start, end,
                                        text[start:end], "fuzzy", "review",
@@ -187,6 +223,13 @@ def group_results(matches: list[Match], groups: tuple[str, ...]) -> dict[str, st
 
 def geographic_evidence(fields: dict[str, str | None], settings: dict = IMPLEMENTATION_SETTINGS) -> list[Match]:
     """Highlights New Brunswick evidence. It is never a criterion or a decision."""
-    terms = tuple(Term("geography", text, text) for text in settings["geographic_evidence_terms"])
-    no_fuzzy = dict(settings, fuzzy=dict(settings["fuzzy"], enabled=False), context_review_terms=[])
-    return Matcher(terms, no_fuzzy, frozenset()).find(fields)
+    key = tuple(settings["geographic_evidence_terms"])
+    matcher = _GEOGRAPHY.get(key)
+    if matcher is None:
+        terms = tuple(Term("geography", text, text) for text in key)
+        no_fuzzy = dict(settings, fuzzy=dict(settings["fuzzy"], enabled=False), context_review_terms=[])
+        matcher = _GEOGRAPHY[key] = Matcher(terms, no_fuzzy, frozenset())
+    return matcher.find(fields)
+
+
+_GEOGRAPHY: dict[tuple[str, ...], Matcher] = {}  # built once per term list; matchers hold no per-text state

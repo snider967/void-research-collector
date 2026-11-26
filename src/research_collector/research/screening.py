@@ -64,6 +64,25 @@ def effective(connection: sqlite3.Connection, article_id: int, stage: str) -> Ef
     return stack[-1] if stack else None
 
 
+def effective_all(connection: sqlite3.Connection) -> dict[tuple[int, str], Effective]:
+    """The current decision of every article and stage, in one pass.
+
+    Applies the same rule as effective(), replaying each stage's events in id order.
+    """
+    stacks: dict[tuple[int, str], list[Effective]] = {}
+    for event_id, article_id, stage, action, reason, version_id, prior in connection.execute(
+        """SELECT id, article_id, stage, action, reason_code, version_id, prior_event_id
+           FROM screening_events ORDER BY id"""
+    ):
+        stack = stacks.setdefault((article_id, stage), [])
+        if action == "undo":
+            if stack and stack[-1].event_id == prior:
+                stack.pop()
+        else:
+            stack.append(Effective(event_id, action, reason, version_id))
+    return {key: stack[-1] for key, stack in stacks.items() if stack}
+
+
 def _article(connection, collection_id):
     row = connection.execute(
         "SELECT id FROM articles WHERE project_id = 1 AND collection_id = ?", (collection_id,)
@@ -239,13 +258,14 @@ def included_totals(database: Path, *, include_samples: bool = False) -> tuple[l
         if include_samples:
             totals["synthetic"] = OutletTotal("Sample source (not counted)")
         kinds = "('publisher', 'synthetic')" if include_samples else "('publisher')"
+        decisions = effective_all(connection)
         for article_id, collection_id, slug in connection.execute(
             f"""SELECT article.id, article.collection_id, article.source_slug FROM articles AS article
                 JOIN sources AS source ON source.slug = article.source_slug
                 WHERE article.project_id = 1 AND source.kind IN {kinds} ORDER BY article.id"""
         ).fetchall():
-            decision = effective(connection, article_id, "fulltext")
-            initial = effective(connection, article_id, "initial")
+            decision = decisions.get((article_id, "fulltext"))
+            initial = decisions.get((article_id, "initial"))
             if not (decision and decision.action == "include" and initial and initial.action == "include"):
                 continue
             row = connection.execute(

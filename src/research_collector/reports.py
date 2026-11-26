@@ -23,7 +23,7 @@ import sqlite3
 from .database import connect, utc_now
 from .office import stamp, to_csv, to_docx, to_xlsx
 from .research.counting import VERSION as COUNTING_VERSION, count_words
-from .research.screening import REASON_LABELS, effective, included_totals
+from .research.screening import REASON_LABELS, effective_all, included_totals
 from .research.workspace import QUEUES, STATUS_LABELS, _queue
 
 PUBLISHER_ORDER = ("cbc", "ctv", "global")
@@ -81,6 +81,27 @@ def _decision_words(decision) -> tuple[str, str]:
 def research_log(database: Path) -> list[LogRow]:
     rows = []
     with closing(connect(database)) as connection:
+        # A fixed number of queries whatever the collection size, then one pass per article.
+        assessments = {row[0]: row[1:] for row in connection.execute(
+            """SELECT a.article_id, a.id, a.automated_status FROM assessments AS a
+               JOIN (SELECT article_id, MAX(id) AS id FROM assessments GROUP BY article_id) AS latest
+                 ON latest.id = a.id""")}
+        matched: dict[int, list[tuple[str, str]]] = {}
+        for assessment_id, group_name, term in connection.execute(
+                """SELECT k.assessment_id, k.term_group, k.term FROM keyword_matches AS k
+                   JOIN (SELECT MAX(id) AS id FROM assessments GROUP BY article_id) AS latest
+                     ON latest.id = k.assessment_id"""):
+            matched.setdefault(assessment_id, []).append((group_name, term))
+        decisions = effective_all(connection)
+        research_ids = {row[0]: row[1:] for row in connection.execute(
+            "SELECT article_id, research_id FROM research_ids")}
+        groups = {row[0]: row[1:] for row in connection.execute(
+            """SELECT m.article_id, g.id, g.representative_article_id FROM duplicate_members AS m
+               JOIN duplicate_groups AS g ON g.id = m.group_id WHERE g.status = 'active'""")}
+        notes = {row[0]: row[1:] for row in connection.execute(
+            """SELECT n.article_id, n.note FROM screening_notes AS n
+               JOIN (SELECT article_id, MAX(id) AS id FROM screening_notes GROUP BY article_id) AS latest
+                 ON latest.id = n.id""")}
         for (article_id, cid, slug, kind, outlet, headline, url, published, date_source, first_seen,
              state) in connection.execute(
             """SELECT a.id, a.collection_id, a.source_slug, s.kind, s.display_name, a.headline, a.canonical_url,
@@ -88,24 +109,16 @@ def research_log(database: Path) -> list[LogRow]:
                FROM articles AS a JOIN sources AS s ON s.slug = a.source_slug
                WHERE a.project_id = 1 AND a.origin != 'foundation_demo' ORDER BY a.id"""
         ).fetchall():
-            assessment = connection.execute(
-                "SELECT id, automated_status FROM assessments WHERE article_id = ? ORDER BY id DESC LIMIT 1",
-                (article_id,)).fetchone()
-            initial = effective(connection, article_id, "initial")
-            fulltext = effective(connection, article_id, "fulltext")
-            research = connection.execute(
-                "SELECT research_id FROM research_ids WHERE article_id = ?", (article_id,)).fetchone()
-            group = connection.execute(
-                """SELECT g.id, g.representative_article_id FROM duplicate_members AS m
-                   JOIN duplicate_groups AS g ON g.id = m.group_id WHERE m.article_id = ? AND g.status = 'active'""",
-                (article_id,)).fetchone()
+            assessment = assessments.get(article_id)
+            initial = decisions.get((article_id, "initial"))
+            fulltext = decisions.get((article_id, "fulltext"))
+            research = research_ids.get(article_id)
+            group = groups.get(article_id)
             terms = {"gender": set(), "education": set()}
             if assessment:
-                for group_name, term in connection.execute(
-                        "SELECT term_group, term FROM keyword_matches WHERE assessment_id = ?", (assessment[0],)):
+                for group_name, term in matched.get(assessment[0], ()):
                     terms.setdefault(group_name, set()).add(term)
-            note = connection.execute(
-                "SELECT note FROM screening_notes WHERE article_id = ? ORDER BY id DESC LIMIT 1", (article_id,)).fetchone()
+            note = notes.get(article_id)
             queue = _queue(assessment is not None, initial, fulltext)
             words = revision = None
             if queue == "included" and fulltext.version_id:
