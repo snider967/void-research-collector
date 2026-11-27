@@ -5,6 +5,7 @@ adapters are added only after their routes are authorized.
 """
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Protocol
 
 
@@ -12,6 +13,7 @@ from typing import Protocol
 class Candidate:
     url: str
     title_hint: str | None = None
+    published_hint: date | None = None  # a date the source states, kept as a hint (not a confirmed date)
 
 
 @dataclass(frozen=True)

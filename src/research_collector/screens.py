@@ -100,6 +100,96 @@ def bulk_links_panel(
 
 
 @dataclass
+class PagePreview:
+    token: str
+    pages: list  # saved_pages.SavedPage
+    refused: list[str]  # files that could not be read at all
+
+
+def _excerpt(text: str, words: int = 30) -> tuple[str, str]:
+    parts = text.split()
+    if len(parts) <= words * 2:
+        return " ".join(parts), ""
+    return " ".join(parts[:words]) + " …", "… " + " ".join(parts[-words:])
+
+
+def _page_rows(pages: list) -> str:
+    rows = []
+    for page in sorted(pages, key=lambda p: (p.ready, p.filename)):
+        start, end = _excerpt(page.text)
+        if not page.ready:
+            result = "Will be skipped"
+        elif page.text_blocked:
+            result = "Link only (keeping text is waiting for permission)"
+        else:
+            result = "Link and text"
+        problems = "".join(f"<li>{escape(problem)}</li>" for problem in page.problems)
+        rows.append(
+            f"<tr><td class='wrap'>{escape(page.filename)}</td><td>{escape(page.source_name or '—')}</td>"
+            f"<td><strong>{escape(page.title or 'No headline found')}</strong>"
+            f"<br><span class='small muted wrap'>{escape(page.url or 'No link found')}</span>"
+            f"{f'<br><span class=small>{escape(page.byline)}</span>' if page.byline else ''}</td>"
+            f"<td class='mono'>{escape(page.published.isoformat()) if page.published else '—'}</td>"
+            f"<td class='num'>{page.words:,}</td>"
+            f"<td>{escape(result)}{f'<ul class=small>{problems}</ul>' if problems else ''}"
+            + (f"<details><summary>Start and end of the text</summary><p class='excerpt'>{escape(start)}</p>"
+               + (f"<p class='excerpt'>{escape(end)}</p>" if end else "") + "</details>" if page.text else "")
+            + "</td></tr>")
+    return "".join(rows)
+
+
+def saved_pages_panel(csrf: str, preview: PagePreview | None, saved: list | None, notice: str | None) -> str:
+    body = _notice(notice)
+    if preview is not None:
+        ready = [page for page in preview.pages if page.ready]
+        with_text = [page for page in ready if not page.text_blocked]
+        refused = "".join(f"<li>{escape(line)}</li>" for line in preview.refused)
+        blocked_note = (
+            "<p class='banner'><strong>Keeping article text is waiting for permission.</strong> For pages marked "
+            "\"Link only\", the link, headline and date are saved and the text is not. Keep the page files: you can "
+            "import them again once Void has recorded the decision.</p>" if len(with_text) < len(ready) else "")
+        save = ""
+        if ready:
+            save = (f"""<form action="/pages/confirm" method="post">{_hidden("csrf", csrf)}{_hidden("token", preview.token)}
+<fieldset class="choices"><legend>Did the text come through in full?</legend>
+<label class="choice"><input type="radio" name="complete" value="yes"> Yes, I checked the start and end against each page</label>
+<label class="choice"><input type="radio" name="complete" value="no" checked> Not checked yet (mark the text incomplete)</label></fieldset>
+<button type="submit" name="action" value="save">Save {len(ready)} page{"" if len(ready) == 1 else "s"}</button>
+<button type="submit" name="action" value="discard" class="secondary">Cancel, save nothing</button></form>""")
+        else:
+            save = (f"""<form action="/pages/confirm" method="post">{_hidden("csrf", csrf)}{_hidden("token", preview.token)}
+{_hidden("complete", "no")}<button type="submit" name="action" value="discard" class="secondary">Clear this check</button></form>""")
+        body += f"""<h3>Check before saving</h3>
+<p>Nothing has been saved yet. {len(ready)} of {len(preview.pages) + len(preview.refused)} files can be saved;
+the rest will be skipped.</p>
+{f"<p>These files could not be read:</p><ul class='small'>{refused}</ul>" if refused else ""}
+{blocked_note}{save}
+<div class='table-wrap'><table><caption>How each page was read (pages that will be skipped are listed first)</caption>
+<thead><tr><th scope="col">File</th><th scope="col">Outlet</th><th scope="col">Headline and link</th>
+<th scope="col">Published</th><th scope="col" class="num">Words</th><th scope="col">Result</th></tr></thead>
+<tbody>{_page_rows(preview.pages)}</tbody></table></div>"""
+    elif saved is not None:
+        items = "".join(
+            f"<li>{escape(outcome.filename)}: {escape(outcome.result.message)}"
+            + (f" {escape(outcome.text_result.message)}" if outcome.text_result else "") + "</li>"
+            for outcome in saved)
+        body += f"<h3>Pages saved</h3><ul class='plain small'>{items or '<li>No pages were saved.</li>'}</ul>"
+    return f"""<section id="saved-pages" aria-labelledby="saved-pages-title">
+<h2 id="saved-pages-title">Add pages you saved from the browser</h2>
+<p>Open an article, then in Safari choose <strong>File › Save As…</strong> and the format <strong>Page Source</strong>
+(or <strong>Web Archive</strong>). In Chrome or Firefox, choose <strong>Save Page As…</strong>. Choose up to 50 saved
+pages here. The app reads the link, headline, date and article text from each one, without going online,
+and shows you what it found before anything is saved.</p>
+{body}
+<form action="/pages/preview" method="post" enctype="multipart/form-data">{_hidden("csrf", csrf)}
+<p><label for="saved-pages-files">Saved pages</label><br>
+<input id="saved-pages-files" name="pages" type="file" multiple accept=".html,.htm,.webarchive" required></p>
+<button type="submit">Check pages</button></form>
+<p class="muted small">Only the article text is kept, never the page file. The text stays on this Mac and is never shared.</p>
+</section>"""
+
+
+@dataclass
 class ReferenceCheck:
     filename: str
     load: ReferenceLoad

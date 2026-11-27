@@ -51,6 +51,7 @@ from .backup import (
     BackupError, backups_dir, latest_backup, create_backup, delete_backup, find_backup, list_backups, read_backup, restore_backup,
 )
 from .finalize import FinalizeError, corpus_export, create_snapshot, final_checks, snapshot, snapshot_docx, snapshots
+from .appearance import CHOICES as APPEARANCE_CHOICES, DEFAULTS as APPEARANCE_DEFAULTS, duplicate_highlights
 from .layout import error_page, page as app_page
 from .library import PER_PAGE, Filters, compare, options as library_options, search, versions
 from .reports import current_docx, current_totals, local_today, log_csv, log_xlsx, period
@@ -61,6 +62,9 @@ from .research.duplicates import detect_duplicates
 from .research.screening import record_decision, save_note, undo as undo_decision
 from .research.workspace import QUEUES, article_view, queue_order, queue_rows
 from .screening_screens import article_href, article_page_body, queue_page_body
+from .saved_pages import (MAX_FILES as SAVED_PAGE_MAX_FILES, MAX_TOTAL_BYTES as SAVED_PAGE_MAX_BYTES, SavedPageError,
+                          read_uploads as read_saved_uploads, save_pages as save_saved_pages)
+from .screens import PagePreview, saved_pages_panel
 from .uploads import UploadError, UploadedFile, boundary_of, parse_form_data
 
 MAX_UPLOAD_BYTES = 5_100_000
@@ -69,6 +73,7 @@ FORM_POSTS = (
     "/screening/check", "/screening/decision", "/screening/undo", "/screening/note", "/screening/date",
     "/backups/create", "/backups/restore", "/backups/delete", "/backups/reveal",
     "/settings/schedule", "/settings/backup", "/settings/onboarding", "/settings/run-pass",
+    "/pages/confirm", "/settings/appearance", "/settings/appearance/reset",
     "/duplicates/pair", "/duplicates/representative", "/duplicates/remove", "/snapshots/create",
 )
 ARTICLE_PATH = re.compile(r"/screen/([A-Z]{2,5}-[0-9]{6})")
@@ -89,7 +94,7 @@ PAGE_QUERIES = {
     "/library": {"q", "outlet", "year", "state", "term", "page"}, "/backups/restore": {"name"},
     "/backups/delete": {"name"},
 }
-UPLOAD_POSTS = ("/links/preview", "/reference/check")
+UPLOAD_POSTS = ("/links/preview", "/reference/check", "/pages/preview")
 # Offline adapters by (source, route). Publisher routes have none in this build.
 RETRIEVAL_ADAPTERS = {("synthetic", "sample-articles"): sample_retrieval}
 
@@ -166,7 +171,8 @@ class FoundationHandler(BaseHTTPRequestHandler):
     ) -> None:
         if status >= 400 and content_type.startswith("text/html") and isinstance(body, str):
             signed_in = self.allowed_host() and self.authenticated()
-            body = error_page(int(status), body, self.server.csrf_key if signed_in else None)
+            body = error_page(int(status), body, self.server.csrf_key if signed_in else None,
+                              self.appearance() if signed_in else None)
         self.responded = True
         payload = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(status)
@@ -317,6 +323,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
             return
         handler = {
             "/links/preview": self.post_links_preview, "/links/confirm": self.post_links_confirm,
+            "/pages/preview": self.post_pages_preview, "/pages/confirm": self.post_pages_confirm,
             "/reference/check": self.post_reference_check, "/reference/clear": self.post_reference_clear,
             "/retrieval": self.post_retrieval, "/screening/check": self.post_screening_check,
             "/screening/decision": self.post_screening_decision, "/screening/undo": self.post_screening_undo,
@@ -325,6 +332,8 @@ class FoundationHandler(BaseHTTPRequestHandler):
             "/backups/delete": self.post_backup_delete, "/backups/reveal": self.post_backup_reveal,
             "/settings/schedule": self.post_settings_schedule, "/settings/backup": self.post_settings_backup,
             "/settings/onboarding": self.post_settings_onboarding, "/settings/run-pass": self.post_run_pass,
+            "/settings/appearance": self.post_settings_appearance,
+            "/settings/appearance/reset": self.post_settings_appearance_reset,
             "/duplicates/pair": self.post_duplicate_pair, "/duplicates/representative": self.post_duplicate_representative,
             "/duplicates/remove": self.post_duplicate_remove, "/snapshots/create": self.post_snapshot_create,
         }.get(self.path)
@@ -383,27 +392,30 @@ class FoundationHandler(BaseHTTPRequestHandler):
             return None
         return form
 
-    def read_upload(self, text_fields: set[str], file_fields: set[str]) -> dict | None:
+    def read_upload(self, text_fields: set[str], file_fields: set[str], multi_file_fields: set[str] = frozenset(),
+                    max_bytes: int = MAX_UPLOAD_BYTES, too_large: str = "") -> dict | None:
         """Read one multipart body from the app's own form, or respond with an error and return None."""
         lengths = self.headers.get_all("Content-Length") or []
         if (
             len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit()
-            or len(lengths[0]) > len(str(MAX_UPLOAD_BYTES)) or "Transfer-Encoding" in self.headers
+            or len(lengths[0]) > len(str(max_bytes)) or "Transfer-Encoding" in self.headers
         ):
             self.respond(HTTPStatus.BAD_REQUEST)
             return None
         length = int(lengths[0])
-        if length > MAX_UPLOAD_BYTES:
+        if length > max_bytes:
             self.respond(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                "<p>The file is larger than 5 MB. Split it into smaller files.</p><p><a href='/collect'>Return</a></p>",
+                too_large or "<p>The file is larger than 5 MB. Split it into smaller files.</p>"
+                "<p><a href='/collect'>Return</a></p>",
             )
             return None
         try:
             body = self.rfile.read(length)
             if len(body) != length:
                 raise UploadError("incomplete body")
-            form = parse_form_data(self.headers["Content-Type"], body, text_fields | {"csrf"}, file_fields)
+            form = parse_form_data(self.headers["Content-Type"], body, text_fields | {"csrf"}, file_fields,
+                                   multi_file_fields, SAVED_PAGE_MAX_FILES)
         except UploadError:
             self.respond(HTTPStatus.BAD_REQUEST)
             return None
@@ -475,6 +487,57 @@ class FoundationHandler(BaseHTTPRequestHandler):
                              '<p>No links were saved.</p><p><a href="/collect#bulk-links">Return</a> and try again.</p>')
                 return
         self.respond(HTTPStatus.SEE_OTHER, Location="/collect#bulk-links")
+
+    def post_pages_preview(self) -> None:
+        form = self.read_upload(set(), set(), {"pages"}, SAVED_PAGE_MAX_BYTES,
+                                "<p>Those pages are larger than 40 MB together. Choose fewer pages at a time, or save "
+                                "them in Safari as Page Source.</p><p><a href='/collect#saved-pages'>Return</a></p>")
+        if form is None:
+            return
+        state = self.screen_state()
+        state.pop("pages_saved", None)
+        try:
+            pages, refused = read_saved_uploads(
+                self.server.database, [(upload.filename, upload.data) for upload in form["pages"]])
+        except SavedPageError as error:
+            state.pop("pages_preview", None)
+            state["pages_notice"] = f"{error} Nothing was saved."
+        except sqlite3.Error:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                         '<p>The pages could not be checked.</p><p><a href="/collect#saved-pages">Return</a> and try again.</p>')
+            return
+        else:
+            state["pages_preview"] = PagePreview(token_urlsafe(16), pages, refused)
+        self.respond(HTTPStatus.SEE_OTHER, Location="/collect#saved-pages")
+
+    def post_pages_confirm(self) -> None:
+        form = self.read_form({"csrf", "token", "action", "complete"}, 999)
+        if form is None:
+            return
+        state = self.screen_state()
+        preview: PagePreview | None = state.get("pages_preview")
+        if (preview is None or not same_token(form["token"], preview.token) or form["action"] not in ("save", "discard")
+                or form["complete"] not in ("yes", "no")):
+            state["pages_notice"] = "That check is out of date. Nothing was saved. Choose the pages again."
+            self.respond(HTTPStatus.SEE_OTHER, Location="/collect#saved-pages")
+            return
+        del state["pages_preview"]
+        if form["action"] == "discard":
+            state["pages_notice"] = "Cancelled. Nothing was saved."
+        else:
+            try:
+                state["pages_saved"] = save_saved_pages(self.server.database, preview.pages, form["complete"] == "yes")
+            except sqlite3.Error:
+                self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                             '<p>The pages were not all saved.</p><p><a href="/collect#saved-pages">Return</a>, '
+                             'and check the Library before trying again.</p>')
+                return
+        self.respond(HTTPStatus.SEE_OTHER, Location="/collect#saved-pages")
+
+    def saved_pages_section(self) -> str:
+        state = self.screen_state()
+        return saved_pages_panel(self.server.csrf_key, state.get("pages_preview"), state.pop("pages_saved", None),
+                                 state.pop("pages_notice", None))
 
     def post_reference_check(self) -> None:
         form = self.read_upload(set(), {"file"})
@@ -770,7 +833,14 @@ class FoundationHandler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             pairs = 0
         return app_page(title=title, active=active, csrf=self.server.csrf_key, body=body,
-                        counts={"screen": waiting, "duplicates": pairs}, **extra)
+                        counts={"screen": waiting, "duplicates": pairs}, appearance=self.appearance(), **extra)
+
+    def appearance(self) -> dict[str, str] | None:
+        """The saved Appearance settings, or None (the defaults) if they cannot be read."""
+        try:
+            return app_settings(self.server.database)
+        except sqlite3.Error:
+            return None
 
     def study_sources_card(self) -> str:
         outlets, (collection_id, headline) = read_foundation(self.server.database)
@@ -847,7 +917,7 @@ guidance is recorded. You can save links you find yourself and practise with the
         return self.shell("Overview", "overview", body, subtitle="Development build · Synthetic data only")
 
     def collect_page(self) -> str:
-        body = (self.manual_link_panel() + self.bulk_links_section() + self.retrieval_section()
+        body = (self.manual_link_panel() + self.saved_pages_section() + self.bulk_links_section() + self.retrieval_section()
                 + self.rehearsal_panel())
         return self.shell("Collect", "collect", body, subtitle="Save article links and download text where it is permitted.")
 
@@ -1139,7 +1209,8 @@ guidance is recorded. You can save links you find yourself and practise with the
         body = app_screens.settings_body(
             self.server.csrf_key, app_settings(database), schedule_status(database), passes(database, 5),
             str(database.parent), (config_id, sequence, created, "".join(lines)), text)
-        return self.shell("Settings", "settings", body, subtitle="Schedule, backups, criteria and app details.")
+        return self.shell("Settings", "settings", body,
+                          subtitle="Schedule, backups, appearance, criteria and app details.")
 
     def post_settings_schedule(self) -> None:
         form = self.read_form({"csrf", "schedule", "time"}, 999)
@@ -1180,6 +1251,31 @@ guidance is recorded. You can save links you find yourself and practise with the
             self.redirect("/", "overview", "The getting started steps are hidden. You can show them again in Settings.")
         else:
             self.redirect("/", "overview", "The getting started steps are shown again.")
+
+    def post_settings_appearance(self) -> None:
+        keys = set(APPEARANCE_DEFAULTS)
+        form = self.read_form({"csrf", *keys}, 999)
+        if form is None:
+            return
+        values = {key: form[key] for key in keys}
+        if any(value not in APPEARANCE_CHOICES[key] for key, value in values.items()):
+            self.redirect("/settings#appearance", "settings", "Choose one of the options shown. Nothing was changed.",
+                          alert=True)
+            return
+        if duplicate_highlights(values):
+            self.redirect("/settings#appearance", "settings", "Choose a different highlight colour for each group, "
+                          "so you can tell them apart. Nothing was changed.", alert=True)
+            return
+        changed = [set_setting(self.server.database, key, value) for key, value in values.items()]
+        self.redirect("/settings#appearance", "settings", "Appearance saved. Every page now uses it."
+                      if any(changed) else "These are already your settings. Nothing was changed.")
+
+    def post_settings_appearance_reset(self) -> None:
+        if self.read_form({"csrf"}, 999) is None:
+            return
+        changed = [set_setting(self.server.database, key, value) for key, value in APPEARANCE_DEFAULTS.items()]
+        self.redirect("/settings#appearance", "settings", "Appearance is back to the original colours."
+                      if any(changed) else "Appearance already uses the original colours. Nothing was changed.")
 
     def post_run_pass(self) -> None:
         if self.read_form({"csrf"}, 999) is None:

@@ -8,13 +8,14 @@ modules (for example Expat in pyexpat, libmpdec in _decimal, the Mersenne Twiste
 _random, SQLite in _sqlite3, zlib in zlib and liblzma in _lzma). Their licences ask
 for these notices to accompany binary copies.
 
-Provenance: the sections below are copied from the "Licenses and Acknowledgements for
-Incorporated Software" section of CPython's Doc/license.rst (the copy shipped in the
-freedesktop.org 26.08 runtime, CPython 3.14), leaving out sections for software that
-CPython 3.12 does not contain (mimalloc, GUS, Zstandard bindings) and OpenSSL, whose
-licence ships as its own file. SQLite is in the
-public domain and liblzma (XZ Utils) is in the public domain; neither needs a notice.
-Copyright years can differ slightly from the exact CPython 3.12.10 sources.
+Provenance: the sections below match the "Licenses and Acknowledgements for
+Incorporated Software" section of CPython 3.12.10's own Doc/license.rst (tag v3.12.10,
+SHA-256 341832873fd316a37927e79385093fbbfd40a467428480835fe435a80cadf4e5), checked
+section by section on November 27, 2026. OpenSSL's section is left out because its
+licence ships as its own file. One section is extra: the Unicode Character Database
+terms, taken from CPython 3.14's copy, kept because the unicodedata module in 3.12
+also contains that data. SQLite and liblzma (XZ Utils) are in the public domain and
+need no notice.
 
 
 
@@ -193,7 +194,7 @@ The :mod:`trace` module contains the following notice::
 UUencode and UUdecode functions
 -------------------------------
 
-The ``uu`` codec contains the following notice::
+The :mod:`uu` module contains the following notice::
 
    Copyright 1994 by Lance Ellinghouse
    Cathedral City, California Republic, United States of America.
@@ -558,6 +559,37 @@ https://www.w3.org/TR/xml-c14n2-testcases/ and is distributed under the
    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Audioop
+-------
+
+The audioop module uses the code base in g771.c file of the SoX project.
+https://sourceforge.net/projects/sox/files/sox/12.17.7/sox-12.17.7.tar.gz
+
+   This source code is a product of Sun Microsystems, Inc. and is provided
+   for unrestricted use.  Users may copy or modify this source code without
+   charge.
+
+   SUN SOURCE CODE IS PROVIDED AS IS WITH NO WARRANTIES OF ANY KIND INCLUDING
+   THE WARRANTIES OF DESIGN, MERCHANTIBILITY AND FITNESS FOR A PARTICULAR
+   PURPOSE, OR ARISING FROM A COURSE OF DEALING, USAGE OR TRADE PRACTICE.
+
+   Sun source code is provided with no support and without any obligation on
+   the part of Sun Microsystems, Inc. to assist in its use, correction,
+   modification or enhancement.
+
+   SUN MICROSYSTEMS, INC. SHALL HAVE NO LIABILITY WITH RESPECT TO THE
+   INFRINGEMENT OF COPYRIGHTS, TRADE SECRETS OR ANY PATENTS BY THIS SOFTWARE
+   OR ANY PART THEREOF.
+
+   In no event will Sun Microsystems, Inc. be liable for any lost revenue
+   or profits or other special, indirect and consequential damages, even if
+   Sun has been advised of the possibility of such damages.
+
+   Sun Microsystems, Inc.
+   2550 Garcia Avenue
+   Mountain View, California  94043
+
 
 asyncio
 ----------

@@ -21,11 +21,14 @@ import re
 import sqlite3
 import threading
 
+from . import appearance
 from .backup import MAINTENANCE, BackupError, ensure_daily_backup
 from .database import connect, utc_now
 
-DEFAULTS = {"schedule": "manual", "schedule_time": "09:00", "auto_backup": "on", "onboarding": "show"}
-CHOICES = {"schedule": ("manual", "daily"), "auto_backup": ("on", "off"), "onboarding": ("show", "hide")}
+DEFAULTS = {"schedule": "manual", "schedule_time": "09:00", "auto_backup": "on", "onboarding": "show",
+            **appearance.DEFAULTS}
+CHOICES = {"schedule": ("manual", "daily"), "auto_backup": ("on", "off"), "onboarding": ("show", "hide"),
+           **appearance.CHOICES}
 TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
 

@@ -4,13 +4,15 @@ One stylesheet, inline because the Content-Security-Policy allows only
 inline styles and no scripts or external files. It follows macOS and
 enterprise app conventions: a sidebar for navigation, a page header, content
 in cards, system fonts, quiet colours with one accent, and light and dark
-appearance from the system setting. Every interactive element keeps a
-visible keyboard focus ring.
+appearance. The colour tokens come from the Appearance settings
+(appearance.py); by default they follow the system setting. Every
+interactive element keeps a visible keyboard focus ring.
 """
 
 from html import escape
 
 from . import __version__
+from .appearance import theme_css
 
 NAV = (
     ("Research", (
@@ -45,18 +47,6 @@ NAV = (
 NAV_ITEMS = tuple(item for _, items in NAV for item in items)
 
 STYLE = """
-:root{color-scheme:light dark;
---bg:#f5f5f7;--sidebar:#ececef;--surface:#fff;--surface-2:#f9f9fb;--text:#1d1d1f;--muted:#6e6e73;
---border:#d8d8dd;--hairline:rgba(0,0,0,.08);--accent:#0066cc;--accent-hover:#0058b0;--accent-soft:#e8f1fc;
---ok:#1f7a35;--ok-soft:#e5f4e8;--warn:#9a4a00;--warn-soft:#fdf0e1;--bad:#c4001a;--bad-soft:#fde8ea;
---info:#5b3cc4;--info-soft:#efebfb;--mark-g:#fff0b3;--mark-e:#d6ebff;--mark-geo:#e3f5e1;
---shadow:0 1px 2px rgba(0,0,0,.05),0 1px 1px rgba(0,0,0,.03);--radius:12px;--on-accent:#fff}
-@media (prefers-color-scheme:dark){:root{
---bg:#1c1c1e;--sidebar:#232326;--surface:#2c2c2e;--surface-2:#323235;--text:#f5f5f7;--muted:#a1a1a6;
---border:#48484a;--hairline:rgba(255,255,255,.09);--accent:#4da3ff;--accent-hover:#6cb3ff;--accent-soft:#1d3550;
---ok:#5fd17a;--ok-soft:#1f3a26;--warn:#ffb35c;--warn-soft:#3d2c17;--bad:#ff6b6b;--bad-soft:#41201f;
---info:#b9a5ff;--info-soft:#2e2847;--mark-g:#5a4a12;--mark-e:#1b3d5e;--mark-geo:#22422a;
---shadow:0 1px 2px rgba(0,0,0,.4);--on-accent:#0b1220}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--text);
@@ -224,6 +214,14 @@ del{background:var(--bad-soft);color:inherit;text-decoration:line-through}
 .filters p{margin:0}
 kbd{font:12px ui-monospace,"SF Mono",Menlo,monospace;border:1px solid var(--border);border-bottom-width:2px;border-radius:5px;padding:0 5px;background:var(--surface-2)}
 .help h3{border-top:0;padding-top:0}
+fieldset.choices{border:0;padding:0;margin:0 0 14px;display:flex;flex-wrap:wrap;gap:6px 10px}
+fieldset.choices legend{font-size:13px;font-weight:600;margin-bottom:6px;width:100%}
+fieldset.choices>p{width:100%;margin:2px 0 0}
+label.choice{display:inline-flex;align-items:center;gap:7px;font-weight:500;font-size:14px;margin:0;padding:6px 10px;
+border:1px solid var(--border);border-radius:8px;background:var(--surface);cursor:pointer}
+label.choice:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.swatch{width:18px;height:18px;border-radius:50%;border:1px solid var(--border);flex:none}
+.legend.preview{display:inline-flex;margin:0 8px}
 @media (prefers-reduced-motion:no-preference){a,button,.button{transition:background-color .12s,border-color .12s}}
 """
 
@@ -238,7 +236,7 @@ def badge(text: str, tone: str = "") -> str:
 
 def page(
     *, title: str, active: str, csrf: str, body: str, subtitle: str = "", crumbs: str = "",
-    actions: str = "", counts: dict[str, int] | None = None,
+    actions: str = "", counts: dict[str, int] | None = None, appearance: dict[str, str] | None = None,
 ) -> str:
     counts = counts or {}
     nav = "".join(
@@ -260,7 +258,7 @@ def page(
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · Research Collector</title>
-<style>{STYLE}</style></head><body>
+<style>{theme_css(appearance)}{STYLE}</style></head><body>
 <a class="skip" href="#content">Skip to content</a>
 <div class="app">
 <aside class="sidebar" aria-label="Research Collector">
@@ -289,7 +287,7 @@ ERROR_TEXT = {
 }
 
 
-def error_page(status: int, detail: str, csrf: str | None) -> str:
+def error_page(status: int, detail: str, csrf: str | None, appearance: dict[str, str] | None = None) -> str:
     """A full page for an error, so a failure never shows a bare fragment.
     Without a session (csrf is None) it shows no navigation and no data."""
     title, text = ERROR_TEXT.get(status, ERROR_TEXT[400] if status < 500 else ERROR_TEXT[500])
@@ -297,11 +295,11 @@ def error_page(status: int, detail: str, csrf: str | None) -> str:
     if csrf is None:
         return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{escape(title)} · Research Collector</title>
-<style>{STYLE}</style></head><body><main id="content" style="margin:0 auto"><section role="alert" id="error"
+<style>{theme_css()}{STYLE}</style></head><body><main id="content" style="margin:0 auto"><section role="alert" id="error"
 style="background:var(--surface);color:var(--text)"><h1 style="font-size:22px;margin:0 0 8px">{escape(title)}</h1>
 <p>{escape(text)}</p><p class="muted small">Error code {status}.</p></section></main></body></html>"""
     body = f"""<section role="alert" id="error" style="background:var(--surface);color:var(--text)">
 <p style="color:var(--text)">{escape(text)}</p>{more}
 <p><a class="button" href="/">Go to the Overview</a> <a class="button secondary" href="/help#h-recover">Help with problems</a></p>
 <p class="muted small">Error code {status}.</p></section>"""
-    return page(title=title, active="", csrf=csrf, body=body)
+    return page(title=title, active="", csrf=csrf, body=body, appearance=appearance)
