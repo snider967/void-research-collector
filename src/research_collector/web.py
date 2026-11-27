@@ -816,9 +816,10 @@ class FoundationHandler(BaseHTTPRequestHandler):
         onboarding = (app_screens.onboarding_card(self.server.csrf_key, steps)
                       if values["onboarding"] == "show" and not all(ok for _, _, ok in steps) else "")
         missed = ""
-        started = getattr(self.server, "started_at", None)
         recent = passes(database, 1)
-        if started and recent and recent[0].trigger == "catch_up" and recent[0].started_at >= started:
+        # Shown for the rest of the day the catch-up ran, not only until the app is next
+        # opened: a relaunch (or a forced quit) must not hide it (Void's 0.5.2 test, V052-2).
+        if recent and recent[0].trigger == "catch_up" and app_screens.same_local_day(recent[0].started_at):
             missed = (f"<p role='status'>A scheduled pass was missed while the app was closed. It ran once when the app "
                       f"opened ({escape(app_screens.when(recent[0].started_at))}). {escape(recent[0].summary or '')}</p>")
         status_now = schedule_status(database)
@@ -941,6 +942,8 @@ guidance is recorded. You can save links you find yourself and practise with the
             if result.research_id:
                 message += f" Its research ID is {result.research_id}."
             message += " You can undo this below."
+        elif result.status == "refused":
+            message += " Nothing was changed."
         self.back_to_article(form, message)
 
     def post_screening_undo(self) -> None:
@@ -958,7 +961,7 @@ guidance is recorded. You can save links you find yourself and practise with the
         except sqlite3.Error:
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE, "<p>Nothing was undone.</p><p><a href='/screen'>Return</a></p>")
             return
-        self.back_to_article(form, result.message)
+        self.back_to_article(form, result.message + (" Nothing was changed." if result.status == "refused" else ""))
 
     def post_screening_note(self) -> None:
         form = self.screening_form({"note"})

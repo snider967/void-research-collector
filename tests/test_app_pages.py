@@ -4,6 +4,7 @@ Every article is invented.
 """
 
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from http import HTTPStatus
 import io
@@ -13,9 +14,10 @@ import zipfile
 
 from research_collector.articles import add_manual_url, import_manual_text
 from research_collector.backup import list_backups
-from research_collector.database import connect
+from research_collector.database import connect, utc_now
 from research_collector.research.assessment import assess_all
 from research_collector.research.screening import record_decision
+from research_collector.schedule import set_setting, tick
 
 from test_screens import COOKIE, ScreenTest
 from test_screening_screens import BOTH, FILLER
@@ -107,6 +109,27 @@ class SettingsPageTest(PageTest):
         self.assertEqual(self.form("/settings/backup", auto_backup="maybe")[0], HTTPStatus.BAD_REQUEST)
         _, response = self.form("/settings/run-pass")
         self.assertIn("No decisions were made.", self.follow(response)[1])
+
+    def test_overview_keeps_the_catch_up_note_after_a_relaunch(self):
+        # Void's 0.5.2 test (V052-2): the note vanished once the app had been opened again.
+        now = datetime.now(UTC)
+        set_setting(self.database, "schedule", "daily", now - timedelta(minutes=10))
+        set_setting(self.database, "schedule_time", (now - timedelta(minutes=5)).astimezone().strftime("%H:%M"),
+                    now - timedelta(minutes=10))
+        self.assertIn("A scheduled pass is due", self.page("/"))
+        self.assertEqual(tick(self.database, now, launch=True).trigger, "catch_up")
+        self.server.started_at = utc_now()  # a later launch of the app, after the catch-up ran
+        page = self.page("/")
+        self.assertIn("A scheduled pass was missed while the app was closed. It ran once when the app opened", page)
+        self.assertNotIn("A scheduled pass is due", page)
+        self.assertIn("Catch-up after the app was closed", self.page("/settings"))
+
+    def test_catch_up_note_is_only_for_the_day_it_ran(self):
+        from research_collector.app_screens import same_local_day
+        now = datetime.now(UTC)
+        self.assertTrue(same_local_day(now.isoformat(), now))
+        self.assertFalse(same_local_day((now - timedelta(days=1)).isoformat(), now))
+        self.assertFalse(same_local_day("not a time", now))
 
     def test_onboarding_steps_follow_the_data_and_can_be_hidden(self):
         page = self.page("/")

@@ -126,6 +126,10 @@ def _counts(path: Path) -> dict:
             try:
                 return connection.execute(f"SELECT COUNT(*) FROM {table} {where}").fetchone()[0]
             except sqlite3.OperationalError:  # an older schema without that column
+                if table == "articles":
+                    # Before schema 3 the only article was the app's built-in practice
+                    # record (schema 3 marks it foundation_demo), so it is not counted.
+                    return 0
                 return connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
         return {

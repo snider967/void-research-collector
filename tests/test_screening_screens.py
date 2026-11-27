@@ -88,9 +88,9 @@ class ScreeningScreenTest(ScreenTest):
         cid = self.article()
         self.form("/screening/check")
         _, response = self.decide(cid, "initial", "exclude")
-        self.assertEqual(self.notice(response)[1], "Choose a reason for the exclusion.")
+        self.assertEqual(self.notice(response)[1], "Choose a reason for the exclusion. Nothing was changed.")
         _, response = self.decide(cid, "initial", "exclude", reason="other")
-        self.assertEqual(self.notice(response)[1], "Explain the reason in the note when you choose Other.")
+        self.assertEqual(self.notice(response)[1], "Explain the reason in the note when you choose Other. Nothing was changed.")
         self.assertEqual(self.sql("SELECT id FROM screening_events"), [])
         _, response = self.decide(cid, "initial", "exclude", reason="not_nb_focus")
         _, _, page = self.notice(response)
@@ -104,7 +104,7 @@ class ScreeningScreenTest(ScreenTest):
         page = self.page(f"/screen/{cid}")
         self.assertIn("Only part of this article", page)
         _, response = self.decide(cid, "fulltext", "include")
-        self.assertEqual(self.notice(response)[1], "Full-text inclusion needs the article&#x27;s complete text.")
+        self.assertEqual(self.notice(response)[1], "Full-text inclusion needs the article&#x27;s complete text. Nothing was changed.")
 
     def test_defer_queue_and_next_article(self):
         first, second = self.article(), self.article()

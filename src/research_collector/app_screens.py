@@ -30,6 +30,16 @@ def when(value: str | None) -> str:
         return value
 
 
+def same_local_day(value: str, now: datetime | None = None) -> bool:
+    """True when a stored UTC timestamp falls on today's date in the Mac's local time."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return False
+    current = now or datetime.now(moment.tzinfo)
+    return moment.astimezone().date() == current.astimezone().date()
+
+
 def size(n: int) -> str:
     for unit in ("bytes", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
@@ -94,6 +104,8 @@ They run once a day while the app is open.</p></section>
 <section aria-labelledby="where-title"><h2 id="where-title">Keep a copy somewhere else</h2>
 <p>These backups are on the same disk as your research, so they do not protect against losing or replacing the Mac.
 Download a backup and keep it on an external drive or in your university storage.</p>
+<p>A backup can hold article text, which is the publishers' copyright. Keep backups for yourself and do not send them
+to anyone; share links, citations, counts and short quotations instead.</p>
 <p>The backups folder is <code class="wrap">{escape(folder)}</code>. To restore a backup you kept elsewhere, copy the
 ZIP file back into this folder; it then appears in the list above.</p>
 {_form("/backups/reveal", csrf, {}, "Show the backups folder", "secondary")}
@@ -238,8 +250,8 @@ To switch browsers, make the other one your default and open the app from Applic
 <ul>
 <li><strong>The page is blank or says the app is not running.</strong> Open Research Collector again from Applications.
 If it is already running, it reopens this window.</li>
-<li><strong>You closed the browser tab.</strong> The app keeps running. Open it again from Applications, or choose Quit in
-the sidebar to stop it.</li>
+<li><strong>You closed the browser tab.</strong> The app keeps running. Open it again from Applications or by clicking its
+icon in the Dock, or choose Quit in the sidebar (or Quit from its Dock icon) to stop it.</li>
 <li><strong>You made a mistake.</strong> Use Undo on the article page. For bigger problems, restore a backup on the
 <a href="/backups">Backups</a> page; your current data is saved first.</li>
 <li><strong>An error page appears.</strong> Your saved work is safe: changes are only saved when they finish. Go back and

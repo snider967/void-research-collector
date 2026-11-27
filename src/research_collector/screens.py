@@ -75,7 +75,7 @@ def bulk_links_panel(
 {_summary(counts, STATUS_LABELS)}
 <form action="/links/confirm" method="post">{_hidden("csrf", csrf)}{_hidden("token", preview.token)}
 {save_button}<button type="submit" name="action" value="discard" class="secondary">Cancel, save nothing</button></form>
-{_outcome_table(preview.outcomes, STATUS_LABELS, "What saving will do, line by line")}"""
+{_outcome_table(preview.outcomes, STATUS_LABELS, "What saving will do, line by line (lines that need fixing are listed first)")}"""
     elif saved is not None:
         body += f"""<h3>Links saved</h3>{_summary(count_by_status(saved), SAVED_LABELS)}
 {_outcome_table(saved, SAVED_LABELS, "What was saved, line by line")}"""

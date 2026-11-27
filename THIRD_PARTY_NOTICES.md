@@ -1,6 +1,6 @@
 # Research Collector Foundation third-party notices
 
-Research Collector uses only the Python 3.12 standard library at run time. The macOS build bundles the CPython interpreter and its compiled modules, and stages three licence files beside the application bundle: the CPython licence, the matching OpenSSL licence and [the notices for software incorporated in CPython](packaging/macos/licenses/CPython-3.12-incorporated-software.txt).
+Research Collector uses only the Python 3.12 standard library at run time. The macOS build bundles the CPython interpreter and its compiled modules, and stages four licence files beside the application bundle: the CPython licence, the matching OpenSSL licence, [the notices for software incorporated in CPython](packaging/macos/licenses/CPython-3.12-incorporated-software.txt) and the Tcl/Tk licence (copied from the build interpreter's Tcl library). From 0.5.3 the Mac app uses Python's `tkinter` (no window) so that it answers macOS's reopen and quit requests.
 
 | Component | License | Role |
 |---|---|---|
@@ -11,6 +11,7 @@ Research Collector uses only the Python 3.12 standard library at run time. The m
 | [zlib](https://zlib.net/zlib_license.html) 1.2.11 | zlib | Compression compiled into Python's zlib module (ZIP backups, Word and Excel files) |
 | liblzma ([XZ Utils](https://tukaani.org/xz/)) 5.2.3 | Public domain | Compression compiled into Python's lzma module |
 | Mersenne Twister, SipHash, dtoa and the other components listed in the notices file | As listed there | Parts of the CPython interpreter |
+| [Tcl/Tk 8.6](https://www.tcl-lang.org/software/tcltk/license.html) | Tcl/Tk licence (BSD-style) | Bundled with Python's tkinter; the Mac app's hidden event loop for reopen and quit |
 | [OpenSSL 3.0.16](https://github.com/openssl/openssl/blob/openssl-3.0.16/LICENSE.txt) | Apache-2.0 | Bundled libraries supplied by the build interpreter |
 | [PyInstaller 6.16.0](https://pyinstaller.org/en/v6.16.0/license.html) | GPL v2 with the distribution exception for generated bundles; selected files Apache 2.0 | Build tool and bootloader |
 | [PyInstaller Community Hooks 2025.9](https://pypi.org/project/pyinstaller-hooks-contrib/2025.9/) | GPL-2.0-or-later for standard hooks; Apache-2.0 for runtime hooks, per the [upstream license](https://github.com/pyinstaller/pyinstaller-hooks-contrib/blob/master/LICENSE) | Packaging support |

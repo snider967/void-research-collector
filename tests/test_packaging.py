@@ -48,8 +48,18 @@ class NoticesTest(unittest.TestCase):
         for licence in (ROOT / "packaging/macos/licenses").iterdir():
             if not licence.name.startswith("OpenSSL-"):
                 self.assertIn(f"packaging/macos/licenses/{licence.name}", script, licence.name)
+        self.assertIn('cp "$tcl_license" "$staging/Tcl-Tk-license.txt"', script)
         self.assertLess(script.index("bundle_version.py"), script.index("codesign --force"))
         self.assertLess(script.index("codesign --force"), script.index("codesign --verify"))
+
+    def test_build_bundles_tk_and_checks_reopen_on_the_mac(self):
+        script = (ROOT / "packaging/macos/build-foundation.sh").read_text(encoding="utf-8")
+        self.assertIn("--hidden-import tkinter", script)
+        self.assertIn("did not answer a reopen request", script)
+        # The live check runs on the signed app, before it is staged and zipped.
+        self.assertLess(script.index("codesign --verify --deep --strict --verbose=2"), script.index("wait_for_opens 1"))
+        self.assertLess(script.index("wait_for_opens 2"), script.index('staging="$build_dir/staging"'))
+        self.assertIn("Tcl/Tk", (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"))
 
     def test_incorporated_notices_cover_the_compiled_in_libraries(self):
         notices = (ROOT / "packaging/macos/licenses/CPython-3.12-incorporated-software.txt").read_text(encoding="utf-8")
