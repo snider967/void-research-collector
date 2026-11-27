@@ -9,7 +9,7 @@ from datetime import datetime
 from html import escape
 from urllib.parse import quote, urlencode
 
-from . import __version__
+from . import __version__, appearance
 from .backup import BackupInfo
 from .layout import badge, hidden
 from .office import stamp
@@ -178,6 +178,7 @@ Publisher routes are off in this build, so a pass does not search publishers yet
 <label style="font-weight:500"><input type="radio" name="auto_backup" value="off"{checked(values['auto_backup'] == 'off')}> Only when I choose</label>
 <p></p><button type="submit">Save</button></form>
 <p class="muted small">A copy is also made before every app update and before every restore. <a href="/backups">Go to Backups</a></p></section>
+{appearance_section(csrf, values)}
 <section aria-labelledby="criteria-title"><h2 id="criteria-title">Research criteria</h2>
 <p>Criteria version {sequence}, recorded {escape(when(created))}. These are the exact rules from the Data Collection Plan,
 confirmed by Void. Changing them needs Void's approval and makes a new version; earlier results keep their version.</p>
@@ -193,12 +194,54 @@ confirmed by Void. Changing them needs Void's approval and makes a new version; 
 up before an update changes it.</p></section>"""
 
 
+def _swatch(light: str, dark: str) -> str:
+    return (f'<span class="swatch" aria-hidden="true" '
+            f'style="background:linear-gradient(135deg,{light} 50%,{dark} 50%)"></span>')
+
+
+def appearance_section(csrf: str, values: dict) -> str:
+    """Settings → Appearance: fixed presets that all keep readable contrast."""
+    current = lambda key: values.get(key) if values.get(key) in appearance.CHOICES[key] else appearance.DEFAULTS[key]
+
+    def radios(key: str, options) -> str:
+        return "".join(
+            f'<label class="choice"><input type="radio" name="{key}" value="{name}"'
+            f'{" checked" if current(key) == name else ""}>{swatch}{escape(label)}</label>'
+            for name, label, swatch in options)
+
+    strength = current("mark_strength")
+    groups = "".join(
+        f'<fieldset class="choices"><legend>{escape(group)}</legend>'
+        + radios(key, [(name, label, _swatch(*shades[strength])) for name, (label, shades) in appearance.HIGHLIGHTS.items()])
+        + "</fieldset>" for key, group in appearance.MARK_KEYS.items())
+    return f"""<section id="appearance" aria-labelledby="appearance-title"><h2 id="appearance-title">Appearance</h2>
+<p>Choose how Research Collector looks. Every choice keeps text easy to read, in light and in dark.
+Colours only: nothing here changes your articles, decisions or counts.</p>
+<form action="/settings/appearance" method="post">{hidden("csrf", csrf)}
+<fieldset class="choices"><legend>Light or dark</legend>
+{radios("theme", [(name, label, "") for name, label in appearance.THEMES.items()])}</fieldset>
+<fieldset class="choices"><legend>Main colour</legend>
+{radios("accent", [(name, label, _swatch(light[0], dark[0])) for name, (label, light, dark) in appearance.ACCENTS.items()])}
+<p class="muted small">For buttons, links and the selected page in the sidebar. Each swatch shows its light and dark shade.</p></fieldset>
+<h3>Keyword highlights</h3>
+<p class="muted small">The colours that mark matched words when you read an article. Each group needs its own colour.</p>
+<fieldset class="choices"><legend>Highlight strength</legend>
+{radios("mark_strength", [(name, label, "") for name, label in appearance.STRENGTHS.items()])}</fieldset>
+{groups}
+<p><button type="submit">Save appearance</button></p></form>
+<p class="small"><span class="muted">How the saved settings look:</span>
+<span class="legend preview"><mark class="gender">Gender terms</mark><mark class="education">Education terms</mark>
+<mark class="geography">Place names</mark></span> <a href="/help">A link</a></p>
+{_form("/settings/appearance/reset", csrf, {}, "Use the original colours", "secondary")}</section>"""
+
+
 # Help ----------------------------------------------------------------------
 
 HELP = """
 <section aria-labelledby="h-start"><h2 id="h-start">Getting started</h2>
 <ol class="steps">
-<li><span class="what"><strong>Save articles.</strong> On <a href="/collect">Collect</a>, add an article link, or many links from a CSV file.</span></li>
+<li><span class="what"><strong>Save articles.</strong> On <a href="/collect">Collect</a>, add an article link, many links from a CSV
+file, or pages you saved from the browser.</span></li>
 <li><span class="what"><strong>Add the text.</strong> Paste the article's text, or download it where a route is permitted.</span></li>
 <li><span class="what"><strong>Check articles.</strong> On <a href="/screen">Screen</a>, choose Check articles. This marks terms and
 New Brunswick places and finds duplicates. It never decides for you.</span></li>
@@ -206,6 +249,17 @@ New Brunswick places and finds duplicates. It never decides for you.</span></li>
 <li><span class="what"><strong>Resolve duplicates</strong> on <a href="/duplicates">Duplicates</a>, so each story is counted once.</span></li>
 <li><span class="what"><strong>Make reports</strong> on <a href="/reports">Reports</a>: the Word table and the research log.</span></li>
 </ol></section>
+<section id="saved-pages-help" aria-labelledby="h-saved"><h2 id="h-saved">Pages saved from the browser</h2>
+<p>While reading an article, save the page: in Safari choose File › Save As… and the format Page Source (or Web Archive);
+in Chrome or Firefox choose Save Page As…. Then, on <a href="/collect#saved-pages">Collect</a>, choose the saved files.
+The app reads each page's link, headline, publication date and article text without going online, and shows what it
+found before saving anything. Compare the start and end of the text with the page; mark it complete only if it matches.
+The page file itself is never kept. Keeping article text needs the outlet's permission to be recorded first; until then,
+only the link, headline and date are saved.</p></section>
+<section aria-labelledby="h-appearance"><h2 id="h-appearance">Colours and dark mode</h2>
+<p>In <a href="/settings#appearance">Settings › Appearance</a> you can choose light or dark (or follow the Mac), the main
+colour, and the colours that highlight matched words. Every choice keeps text readable. Choose
+<strong>Use the original colours</strong> to go back. Colours never change your data.</p></section>
 <section aria-labelledby="h-screen"><h2 id="h-screen">Screening</h2>
 <p>Initial screening decides whether an article goes on to full-text screening. Full-text screening decides whether it is
 included in the study. An article included at full text gets a permanent research ID such as NB-000001. The ID is never

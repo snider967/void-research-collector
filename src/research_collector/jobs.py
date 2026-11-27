@@ -16,7 +16,7 @@ Work happens only while the app is running. Nothing is scheduled outside it.
 
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import random
 import sqlite3
@@ -235,6 +235,11 @@ def _save_page(database, job, route, owner, now, page, hosts) -> StepResult:
             article_id, _, _ = identify_article(
                 connection, route, normalized, candidate.url, title, "discovery", "discovered", stamp,
             )
+            hint = getattr(candidate, "published_hint", None)
+            if isinstance(hint, date):
+                connection.execute(
+                    "UPDATE articles SET published_date = ?, published_date_source = 'hint' "
+                    "WHERE id = ? AND published_date IS NULL", (hint.isoformat(), article_id))
             connection.execute(
                 """INSERT INTO discovery_records (run_id, job_id, route_id, source_slug, discovered_url,
                        normalized_url, title_hint, page, discovered_at, article_id)

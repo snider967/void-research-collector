@@ -36,8 +36,13 @@ def boundary_of(content_type: str) -> str | None:
 
 def parse_form_data(
     content_type: str, body: bytes, text_fields: set[str], file_fields: set[str],
-) -> dict[str, str | UploadedFile]:
-    """Parse a body that must hold each named field exactly once."""
+    multi_file_fields: set[str] = frozenset(), max_files: int = 50,
+) -> dict[str, str | UploadedFile | list[UploadedFile]]:
+    """Parse a body that must hold each named field exactly once.
+
+    A field in multi_file_fields (an input with the multiple attribute) may
+    repeat up to max_files times and is returned as a list of files.
+    """
     if boundary_of(content_type) is None:
         raise UploadError("not multipart/form-data")
     message = BytesParser(policy=policy.HTTP).parsebytes(
@@ -45,15 +50,21 @@ def parse_form_data(
     )
     if not message.is_multipart() or message.defects:
         raise UploadError("malformed body")
-    fields: dict[str, str | UploadedFile] = {}
+    fields: dict = {name: [] for name in multi_file_fields}
     for part in message.iter_parts():
         if part.get_content_disposition() != "form-data" or part.defects:
             raise UploadError("malformed part")
         name = part.get_param("name", header="content-disposition")
-        if not isinstance(name, str) or name in fields:
+        if not isinstance(name, str) or name in fields and name not in multi_file_fields:
             raise UploadError("unexpected or repeated field")
         payload = part.get_payload(decode=True) or b""
-        if name in file_fields:
+        if name in multi_file_fields:
+            if len(fields[name]) >= max_files:
+                raise UploadError("too many files")
+            filename = part.get_filename() or ""
+            if filename or payload:  # an empty part means no file was chosen
+                fields[name].append(UploadedFile(filename[-200:], payload))
+        elif name in file_fields:
             filename = part.get_filename() or ""
             fields[name] = UploadedFile(filename[-200:], payload)
         elif name in text_fields:
@@ -63,6 +74,6 @@ def parse_form_data(
                 raise UploadError("text field is not UTF-8") from error
         else:
             raise UploadError("unexpected field")
-    if set(fields) != text_fields | file_fields:
+    if set(fields) != text_fields | file_fields | multi_file_fields:
         raise UploadError("missing field")
     return fields
