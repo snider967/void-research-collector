@@ -69,8 +69,11 @@ class MacShellTest(unittest.TestCase):
     def test_reopen_opens_the_page_and_quit_stops_the_server(self):
         server, opened = FakeServer(), []
         tk = FakeTk(["::tk::mac::ReopenApplication", "::tk::mac::ReopenApplication", "::tk::mac::Quit"])
-        self.assertTrue(mac_shell.run(server, lambda: opened.append(1), tk_module=tk))
-        self.assertEqual(len(opened), 2)
+        lines = []
+        self.assertTrue(mac_shell.run(server, lambda: opened.append(1), tk_module=tk, note=lines.append))
+        time.sleep(0.2)  # opens run on their own threads
+        self.assertEqual(len(opened), 3)  # the first page, then two reopens
+        self.assertEqual(lines, ["shell tk"])
         self.assertTrue(server.served.is_set())
         self.assertTrue(server.stopping.is_set())
         self.assertTrue(tk.withdrawn and tk.quitting and tk.destroyed)
@@ -98,9 +101,11 @@ class MacShellTest(unittest.TestCase):
             def Tk(self):
                 raise RuntimeError("no display")
 
-        server = FakeServer()
-        self.assertFalse(mac_shell.run(server, lambda: None, tk_module=NoTk()))
+        server, lines, opened = FakeServer(), [], []
+        self.assertFalse(mac_shell.run(server, lambda: opened.append(1), tk_module=NoTk(), note=lines.append))
         self.assertFalse(server.served.is_set())
+        self.assertEqual(opened, [])
+        self.assertEqual(lines, ["shell unavailable RuntimeError"])
 
 
 class OpenCheckTest(unittest.TestCase):
@@ -118,8 +123,10 @@ class OpenCheckTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             calls = []
 
-            def shell(server, open_page):
+            def shell(server, open_page, note):
                 calls.append(server.launch_url)
+                note("shell tk")
+                open_page()  # the first page
                 open_page()  # a reopen request
                 return True
 
@@ -131,6 +138,29 @@ class OpenCheckTest(unittest.TestCase):
             self.assertEqual(opened, [calls[0], calls[0]])
             scheduler.return_value.stop.assert_called_once()
             self.assertFalse((Path(directory) / "local-endpoint").exists())
+
+    def test_launch_falls_back_to_the_plain_server_without_tk(self):
+        with TemporaryDirectory() as directory:
+            opened = []
+
+            class Server:
+                def __init__(self, database):
+                    self.launch_url = "http://127.0.0.1:1/open?key=" + "A" * 43
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def serve_forever(self):
+                    opened.append("served")
+
+            with patch.object(launcher.sys, "platform", "darwin"), \
+                    patch.object(launcher, "run_mac_shell", lambda *a, **k: False), \
+                    patch.object(launcher, "FoundationServer", Server), patch.object(launcher, "Scheduler"):
+                launcher.launch(Path(directory), opened.append)
+            self.assertEqual(opened, ["http://127.0.0.1:1/open?key=" + "A" * 43, "served"])
 
 
 if __name__ == "__main__":
