@@ -10,6 +10,7 @@ import webbrowser
 
 from .collection import recover_on_startup
 from .database import initialize, utc_now
+from .mac_shell import run as run_mac_shell
 from .schedule import Scheduler
 from .web import FoundationServer
 
@@ -52,12 +53,33 @@ def launch(directory: Path, open_browser=webbrowser.open) -> None:
             pending = endpoint.with_suffix(".tmp")
             pending.write_text(server.launch_url, encoding="ascii")
             pending.replace(endpoint)
-            try:
+
+            def open_page() -> None:
+                note_open(directory)
                 open_browser(server.launch_url)
-                server.serve_forever()
+
+            try:
+                open_page()
+                # On a Mac the app must answer macOS's reopen and quit requests itself
+                # (see mac_shell); elsewhere a second launch finds this one instead.
+                if not (sys.platform == "darwin" and run_mac_shell(server, open_page)):
+                    server.serve_forever()
             finally:
                 scheduler.stop()
                 endpoint.unlink(missing_ok=True)
+
+
+OPEN_CHECK = "open-check.log"
+
+
+def note_open(directory: Path) -> None:
+    """For the build's reopen check only: when the check has created this file, add one
+    line each time the app opens its page. Nothing is written otherwise, and the line
+    holds no address, key or research data."""
+    check = directory / OPEN_CHECK
+    if check.is_file():
+        with check.open("a", encoding="ascii") as log:
+            log.write("open\n")
 
 
 def reopen(endpoint: Path, open_browser) -> bool:

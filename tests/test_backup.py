@@ -169,6 +169,21 @@ class UpgradeBackupTest(unittest.TestCase):
             with closing(connect(path)) as connection:
                 self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
 
+    def test_copy_of_a_pre_schema_3_database_does_not_count_the_practice_record(self):
+        # Void's 0.5.2 test (V052-5): a copy made before upgrading a schema 1 database said
+        # "1 article", and the first copy after it "0 articles", which looked like a loss.
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "research.sqlite3"
+            with closing(sqlite3.connect(path)) as connection:
+                with connection:
+                    install_foundation(connection)
+                    connection.execute("PRAGMA user_version = 1")
+            initialize(path)
+            [copy] = list_backups(path)
+            self.assertEqual((copy.kind, copy.schema_version), ("pre_upgrade", 1))
+            self.assertEqual(copy.counts["articles"], 0)
+            self.assertEqual(create_backup(path, "manual").counts["articles"], 0)
+
     def test_new_database_makes_no_upgrade_copy(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "research.sqlite3"

@@ -263,7 +263,9 @@ def corpus_export(database: Path, snapshot_id: int) -> tuple[bytes, int, int]:
                          sha, filename, status])
     readme = (f"Research Collector corpus export ({label})\n\nSnapshot {item.id}, made {item.created_at} UTC.\n"
               f"{len(files)} text file(s) exported, {restricted} restricted by permissions and listed in metadata.csv "
-              "without text.\nEach TXT file holds the main body of the included version, named by research ID.\n")
+              "without text.\nEach TXT file holds the main body of the included version, named by research ID.\n\n"
+              "For your own research use only. Article text is the publishers' copyright: do not share these files "
+              "with anyone, including your advisor. Share links, citations, counts and short quotations instead.\n")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, text in [("README.txt", readme), ("metadata.csv", to_csv(CORPUS_HEADER, rows).decode("utf-8")),
