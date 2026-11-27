@@ -30,9 +30,11 @@ fi
 # The app's macOS shell (src/research_collector/mac_shell.py) needs Tk, which ships with Python.
 # Stop here if this interpreter lacks it, rather than build an app that hangs on reopen.
 "$python" -c 'import tkinter; print("Tcl/Tk", tkinter.Tcl().eval("info patchlevel"))'
-tcl_license="$("$python" -c 'import tkinter; from pathlib import Path; print(Path(tkinter.Tcl().eval("info library")) / "license.terms")')"
+# The Python installer does not ship Tcl's license.terms, so the text is kept in the repository.
+tcl_version="$("$python" -c 'import tkinter; print(tkinter.Tcl().eval("info tclversion"))')"
+tcl_license="packaging/macos/licenses/Tcl-Tk-${tcl_version}-license.terms.txt"
 if [[ ! -r "$tcl_license" ]]; then
-  printf 'Tcl/Tk license missing at %s\n' "$tcl_license" >&2
+  printf 'Tcl/Tk %s license missing at %s\n' "$tcl_version" "$tcl_license" >&2
   exit 1
 fi
 
@@ -99,7 +101,7 @@ cp THIRD_PARTY_NOTICES.md "$staging/"
 cp "$python_license" "$staging/CPython-LICENSE.txt"
 cp "$openssl_license" "$staging/"
 cp packaging/macos/licenses/CPython-3.12-incorporated-software.txt "$staging/"
-cp "$tcl_license" "$staging/Tcl-Tk-license.txt"
+cp "$tcl_license" "$staging/"
 zip_name="Research-Collector-Foundation-${version}-arm64.zip"
 /usr/bin/ditto -c -k --sequesterRsrc "$staging" "$build_dir/$zip_name"
 mv "$build_dir/$zip_name" "dist/$zip_name"

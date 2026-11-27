@@ -1,6 +1,6 @@
 # Research Collector Foundation third-party notices
 
-Research Collector uses only the Python 3.12 standard library at run time. The macOS build bundles the CPython interpreter and its compiled modules, and stages four licence files beside the application bundle: the CPython licence, the matching OpenSSL licence, [the notices for software incorporated in CPython](packaging/macos/licenses/CPython-3.12-incorporated-software.txt) and the Tcl/Tk licence (copied from the build interpreter's Tcl library). From 0.5.3 the Mac app uses Python's `tkinter` (no window) so that it answers macOS's reopen and quit requests.
+Research Collector uses only the Python 3.12 standard library at run time. The macOS build bundles the CPython interpreter and its compiled modules, and stages four licence files beside the application bundle: the CPython licence, the matching OpenSSL licence, [the notices for software incorporated in CPython](packaging/macos/licenses/CPython-3.12-incorporated-software.txt) and [the Tcl/Tk licence terms](packaging/macos/licenses/Tcl-Tk-8.6-license.terms.txt). From 0.5.3 the Mac app uses Python's `tkinter` (no window) so that it answers macOS's reopen and quit requests.
 
 | Component | License | Role |
 |---|---|---|
