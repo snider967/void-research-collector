@@ -46,9 +46,9 @@ class NoticesTest(unittest.TestCase):
         self.assertIn('cp "$python_license" "$staging/CPython-LICENSE.txt"', script)
         self.assertIn('cp "$openssl_license" "$staging/"', script)
         for licence in (ROOT / "packaging/macos/licenses").iterdir():
-            if not licence.name.startswith("OpenSSL-"):
+            if not licence.name.startswith(("OpenSSL-", "Tcl-Tk-")):
                 self.assertIn(f"packaging/macos/licenses/{licence.name}", script, licence.name)
-        self.assertIn('cp "$tcl_license" "$staging/Tcl-Tk-license.txt"', script)
+        self.assertIn('cp "$tcl_license" "$staging/"', script)
         self.assertLess(script.index("bundle_version.py"), script.index("codesign --force"))
         self.assertLess(script.index("codesign --force"), script.index("codesign --verify"))
 
