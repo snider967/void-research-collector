@@ -89,9 +89,9 @@ class AppearancePageTest(PageTest):
 
     def test_refusals_change_nothing(self):
         _, response = self.save(mark_education="yellow")  # the same colour as gender terms
-        self.assertIn("a different highlight colour for each group", self.follow(response)[1])
+        self.assertRegex(self.follow(response)[1], r"<p role='alert'>Choose a different highlight colour for each group")
         _, response = self.save(accent="red")
-        self.assertIn("Choose one of the options shown. Nothing was changed.", self.follow(response)[1])
+        self.assertIn("<p role='alert'>Choose one of the options shown. Nothing was changed.", self.follow(response)[1])
         self.assertEqual({k: settings(self.database)[k] for k in FIELDS}, FIELDS)
         status, _ = self.form("/settings/appearance", theme="dark")  # missing fields
         self.assertEqual(status, HTTPStatus.BAD_REQUEST)

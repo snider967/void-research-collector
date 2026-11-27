@@ -249,9 +249,10 @@ def article_page_body(
     if view.body:
         text = _highlight(view.body, "body", view)
         tools = """<div class="reader-tools"><label><input type="checkbox" id="highlights" checked> Highlight terms</label>
-<span>Text size</span><label><input type="radio" name="size" id="size-small"> Small</label>
+<span role="radiogroup" aria-labelledby="size-label"><span id="size-label">Text size</span>
+<label><input type="radio" name="size" id="size-small"> Small</label>
 <label><input type="radio" name="size" id="size-medium" checked> Medium</label>
-<label><input type="radio" name="size" id="size-large"> Large</label></div>
+<label><input type="radio" name="size" id="size-large"> Large</label></span></div>
 <div class="legend"><span><mark class="gender">Queer and gender-related</mark></span>
 <span><mark class="education">Education</mark></span><span><mark class="geography">New Brunswick</mark></span>
 <span><mark class="gender review">Uncertain</mark></span></div>"""

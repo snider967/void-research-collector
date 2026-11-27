@@ -1095,9 +1095,9 @@ guidance is recorded. You can save links you find yourself and practise with the
             free = shutil.disk_usage(folder if folder.exists() else database.parent).free
         except OSError:
             free = None
-        text, _ = self.notice("backups")
+        text, alert = self.notice("backups")
         body = app_screens.backups_body(self.server.csrf_key, list_backups(database), str(folder),
-                                        app_settings(database)["auto_backup"] == "on", text, free)
+                                        app_settings(database)["auto_backup"] == "on", text, free, alert)
         return self.shell("Backups", "backups", body, subtitle="Verified copies of your research data, and restore.")
 
     def current_counts(self) -> dict:
@@ -1205,10 +1205,10 @@ guidance is recorded. You can save links you find yourself and practise with the
                  f"<dt>Keyword rule</dt><dd>{escape(approved['keyword_rule'])}</dd>"]
         for group, entries in approved["lists"].items():
             lines.append(f"<dt>{escape(GROUP_LABELS.get(group, group))}</dt><dd class='small'>{escape(', '.join(entries))}</dd>")
-        text, _ = self.notice("settings")
+        text, alert = self.notice("settings")
         body = app_screens.settings_body(
             self.server.csrf_key, app_settings(database), schedule_status(database), passes(database, 5),
-            str(database.parent), (config_id, sequence, created, "".join(lines)), text)
+            str(database.parent), (config_id, sequence, created, "".join(lines)), text, alert)
         return self.shell("Settings", "settings", body,
                           subtitle="Schedule, backups, appearance, criteria and app details.")
 
