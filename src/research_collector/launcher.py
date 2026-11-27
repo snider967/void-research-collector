@@ -59,10 +59,12 @@ def launch(directory: Path, open_browser=webbrowser.open) -> None:
                 open_browser(server.launch_url)
 
             try:
-                open_page()
                 # On a Mac the app must answer macOS's reopen and quit requests itself
-                # (see mac_shell); elsewhere a second launch finds this one instead.
-                if not (sys.platform == "darwin" and run_mac_shell(server, open_page)):
+                # (see mac_shell), which also opens the first page; elsewhere a second
+                # launch finds this one instead.
+                if not (sys.platform == "darwin"
+                        and run_mac_shell(server, open_page, note=lambda line: note_open(directory, line))):
+                    open_page()
                     server.serve_forever()
             finally:
                 scheduler.stop()
@@ -72,14 +74,14 @@ def launch(directory: Path, open_browser=webbrowser.open) -> None:
 OPEN_CHECK = "open-check.log"
 
 
-def note_open(directory: Path) -> None:
-    """For the build's reopen check only: when the check has created this file, add one
-    line each time the app opens its page. Nothing is written otherwise, and the line
-    holds no address, key or research data."""
+def note_open(directory: Path, line: str = "open") -> None:
+    """For the build's reopen check only: when the check has created this file, add a
+    line each time the app opens its page (and which macOS shell started). Nothing is
+    written otherwise, and no line holds an address, key or research data."""
     check = directory / OPEN_CHECK
     if check.is_file():
         with check.open("a", encoding="ascii") as log:
-            log.write("open\n")
+            log.write(line + "\n")
 
 
 def reopen(endpoint: Path, open_browser) -> bool:

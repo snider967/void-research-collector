@@ -70,15 +70,18 @@ check="$data_dir/open-check.log"
 running() { /usr/bin/pgrep -f "$app_name.app/Contents/MacOS" > /dev/null; }
 wait_for_opens() {
   for _ in $(seq $(( $2 * 4 ))); do
-    [[ "$(wc -l < "$check")" -ge "$1" ]] && return 0
+    [[ "$(grep -c '^open$' "$check")" -ge "$1" ]] && return 0
     sleep 0.25
   done
   return 1
 }
 /usr/bin/open "$app"
-wait_for_opens 1 90 || { printf 'The app did not open its page.\n' >&2; exit 1; }
+show_check() { printf 'open-check.log:\n' >&2; cat "$check" >&2; }
+wait_for_opens 1 90 || { printf 'The app did not open its page.\n' >&2; show_check; exit 1; }
 /usr/bin/open "$app"
-wait_for_opens 2 30 || { printf 'The running app did not answer a reopen request.\n' >&2; exit 1; }
+wait_for_opens 2 30 || { printf 'The running app did not answer a reopen request.\n' >&2; show_check; exit 1; }
+/usr/bin/open "$app"
+wait_for_opens 3 30 || { printf 'The running app did not answer a second reopen request.\n' >&2; show_check; exit 1; }
 running || { printf 'The app stopped after a reopen request.\n' >&2; exit 1; }
 quit_by="macOS Quit"
 if ! /usr/bin/osascript -e "tell application id \"org.researchcollector.foundation\" to quit" > /dev/null; then
@@ -91,6 +94,7 @@ if running; then
   /usr/bin/pkill -KILL -f "$app_name.app/Contents/MacOS" || true
   exit 1
 fi
+grep -qx 'shell tk' "$check" || { printf 'The macOS shell did not start.\n' >&2; show_check; exit 1; }
 rm -rf -- "$data_dir"
 printf 'Reopen check passed: opened, reopened, quit by %s\n' "$quit_by"
 /usr/bin/codesign --verify --deep --strict "$app"

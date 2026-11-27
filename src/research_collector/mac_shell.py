@@ -21,15 +21,20 @@ import threading
 POLL_MS = 200
 
 
-def run(server, open_page: Callable[[], None], tk_module=None) -> bool:
-    """Serve until the app quits, answering reopen and quit. Returns False,
-    without serving, when Tk is unavailable, so the caller can serve plainly."""
+def run(server, open_page: Callable[[], None], tk_module=None,
+        note: Callable[[str], None] = lambda _line: None) -> bool:
+    """Open the page, then serve until the app quits, answering reopen and quit.
+    Returns False, having done nothing, when Tk is unavailable, so the caller can
+    open the page and serve plainly. `note` receives one-word progress lines for
+    the build's reopen check."""
     try:
         tkinter = tk_module or __import__("tkinter")
         root = tkinter.Tk()
-    except Exception:  # Tk missing or no window server: fall back to the plain server
+    except Exception as error:  # Tk missing or no window server: fall back to the plain server
+        note(f"shell unavailable {type(error).__name__}")
         return False
     root.withdraw()
+    note("shell tk")
     stopped = threading.Event()
 
     def serve() -> None:
@@ -42,11 +47,16 @@ def run(server, open_page: Callable[[], None], tk_module=None) -> bool:
         # shutdown() waits for serve_forever to return, so never call it on the Tk thread.
         threading.Thread(target=server.shutdown, name="research-collector-quit", daemon=True).start()
 
-    def reopen(*_args) -> None:
+    def open_in_background() -> None:
         try:
             open_page()
         except Exception:
             pass  # a failed browser open must not stop the app; the next click tries again
+
+    def reopen(*_args) -> None:
+        # Opening the browser can wait on another program, so it never runs on the
+        # event loop's thread: macOS must keep getting answers meanwhile.
+        threading.Thread(target=open_in_background, name="research-collector-open", daemon=True).start()
 
     def poll() -> None:
         if stopped.is_set():
@@ -61,6 +71,7 @@ def run(server, open_page: Callable[[], None], tk_module=None) -> bool:
     thread = threading.Thread(target=serve, name="research-collector-server", daemon=True)
     thread.start()
     root.after(POLL_MS, poll)
+    root.after(0, reopen)  # the first page opens once the event loop is running
     try:
         root.mainloop()
     finally:
