@@ -83,7 +83,8 @@ class BackupPageTest(PageTest):
                      "/backups/restore?name=a&name=b"):
             self.assertEqual(self.get(path)[0], HTTPStatus.NOT_FOUND, path)
         _, response = self.form("/backups/restore", name="../../etc.zip", confirm="yes")
-        self.assertIn("Nothing was restored", self.follow(response)[1])
+        # A refusal is announced as an alert, not a quiet status line (browser re-run, November 27).
+        self.assertRegex(self.follow(response)[1], r"<p role='alert'>Nothing was restored")
         self.server.reveal = Mock()
         _, response = self.form("/backups/reveal")
         self.assertIn("opened in Finder", self.follow(response)[1])
@@ -313,6 +314,9 @@ class ErrorPageTest(PageTest):
         self.assertNotIn("secret text", log)
 
 
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
 class Structure(HTMLParser):
     """Collects what the accessibility smoke test needs."""
 
@@ -327,11 +331,17 @@ class Structure(HTMLParser):
         self.in_button = None
         self.lang = None
         self.label_depth = 0
+        self.groups = []  # open fieldsets and radiogroups (True) or other elements (False), innermost last
+        self.loose_radios = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == "html":
             self.lang = attrs.get("lang")
+        if tag not in VOID_TAGS:
+            self.groups.append(tag == "fieldset" or attrs.get("role") == "radiogroup")
+        if tag == "input" and attrs.get("type") == "radio" and not any(self.groups):
+            self.loose_radios.append(attrs.get("name"))
         if tag == "h1":
             self.h1 += 1
         if "id" in attrs:
@@ -348,6 +358,8 @@ class Structure(HTMLParser):
             self.in_button = ""
 
     def handle_endtag(self, tag):
+        if tag not in VOID_TAGS and self.groups:
+            self.groups.pop()
         if tag == "label":
             self.label_depth -= 1
         if tag == "button" and self.in_button is not None:
@@ -376,8 +388,20 @@ class AccessibilitySmokeTest(PageTest):
                 self.assertTrue(wrapped or control_id in structure.labels, f"{path}: {tag} {name} has no label")
             self.assertTrue(all(value in ("0", "-1") for value in structure.tabindex), path)
             self.assertTrue(all(structure.buttons), f"{path}: a button has no text")
+            # Each set of radio buttons needs a group name for screen readers (review, November 27).
+            self.assertEqual(structure.loose_radios, [], f"{path}: radio buttons outside a fieldset or radiogroup")
             self.assertIn("Skip to content", page)
             self.assertNotIn("<script", page)
             self.assertNotIn("<img", page)
             keys = re.findall(r'accesskey="(.)"', page)
             self.assertEqual(len(keys), len(set(keys)), f"{path}: repeated shortcut")
+
+    def test_radios_checkboxes_and_file_pickers_show_a_focus_outline(self):
+        # The soft ring that text fields get is too faint on these controls, which have no border to recolour.
+        from research_collector.layout import STYLE
+        rule = re.search(r"([^{}]*):focus-visible\{outline:3px solid var\(--accent\);\s*outline-offset:2px;box-shadow:none\}",
+                         STYLE)
+        self.assertIsNotNone(rule)
+        for kind in ("radio", "checkbox", "file"):
+            self.assertIn(f"input[type={kind}]", rule.group(1))
+        self.assertGreater(STYLE.index(rule.group(0)), STYLE.index("input:focus,select:focus,textarea:focus{outline:none"))

@@ -118,6 +118,8 @@ color:var(--text);background:var(--surface);border:1px solid var(--border);borde
 width:100%;max-width:560px}
 textarea{resize:vertical;min-height:84px}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+input[type=radio]:focus-visible,input[type=checkbox]:focus-visible,input[type=file]:focus-visible{outline:3px solid var(--accent);
+outline-offset:2px;box-shadow:none}
 input[type=file]{font-size:13.5px}
 input[type=file]::file-selector-button{font:inherit;font-size:13.5px;border:1px solid var(--border);
 background:var(--surface-2);color:var(--text);border-radius:7px;padding:5px 12px;margin-right:10px;cursor:pointer}
@@ -173,6 +175,7 @@ padding:26px 32px}
 .reader .meta{color:var(--muted);font-size:13.5px;margin-bottom:16px}
 .reader-tools{display:flex;gap:16px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted);
 padding-bottom:12px;margin-bottom:18px;border-bottom:1px solid var(--hairline)}
+.reader-tools [role=radiogroup]{display:inline-flex;gap:16px;align-items:center;flex-wrap:wrap}
 .reader-tools label{display:inline-flex;gap:6px;align-items:center;font-weight:500;font-size:13px;margin:0;cursor:pointer}
 .reader-text{font:17px/1.7 "New York","Iowan Old Style",Charter,Georgia,serif;max-width:68ch}
 .reader:has(#size-large:checked) .reader-text{font-size:20px}

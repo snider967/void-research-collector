@@ -106,6 +106,8 @@ cp "$python_license" "$staging/CPython-LICENSE.txt"
 cp "$openssl_license" "$staging/"
 cp packaging/macos/licenses/CPython-3.12-incorporated-software.txt "$staging/"
 cp "$tcl_license" "$staging/"
+# Every bundled binary must belong to a component with a notices row and a staged licence.
+"$python" packaging/macos/release_record.py inventory "$staging"
 zip_name="Research-Collector-Foundation-${version}-arm64.zip"
 /usr/bin/ditto -c -k --sequesterRsrc "$staging" "$build_dir/$zip_name"
 mv "$build_dir/$zip_name" "dist/$zip_name"

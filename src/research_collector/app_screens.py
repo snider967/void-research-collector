@@ -61,7 +61,7 @@ def _form(action: str, csrf: str, fields: dict, button: str, tone: str = "", ext
 # Backups -------------------------------------------------------------------
 
 def backups_body(csrf: str, items: list[BackupInfo], folder: str, auto_on: bool, notice: str | None,
-                 free: int | None) -> str:
+                 free: int | None, alert: bool = False) -> str:
     good = [b for b in items if b.problem is None]
     latest = good[0] if good else None
     summary = (f"<p><strong>Last verified backup:</strong> {escape(when(latest.created_at))} "
@@ -90,7 +90,7 @@ def backups_body(csrf: str, items: list[BackupInfo], folder: str, auto_on: bool,
     space = (f"<p class='muted small'>Free space on this disk: {escape(size(free))}.</p>" if free is not None else "")
     warning = ("" if free is None or free > 2 * 1024**3 else
                "<p role='alert'>The disk is nearly full. Free some space so backups keep working.</p>")
-    return f"""{notice_html(notice)}{warning}
+    return f"""{notice_html(notice, alert)}{warning}
 <section aria-labelledby="now-title"><h2 id="now-title">Back up now</h2>
 {summary}
 <p>A backup is a single ZIP file. It is only listed after it has been checked: the copy is opened, tested by SQLite
@@ -143,7 +143,8 @@ def delete_confirm_body(csrf: str, name: str, item: BackupInfo | None) -> str:
 
 # Settings ------------------------------------------------------------------
 
-def settings_body(csrf: str, values: dict, status, history: list, folder: str, criteria: tuple, notice: str | None) -> str:
+def settings_body(csrf: str, values: dict, status, history: list, folder: str, criteria: tuple, notice: str | None,
+                  alert: bool = False) -> str:
     daily = values["schedule"] == "daily"
     checked = lambda flag: " checked" if flag else ""
     last = status.last
@@ -155,7 +156,7 @@ def settings_body(csrf: str, values: dict, status, history: list, folder: str, c
         for p in history)
     next_line = (f"<p>Next pass: {escape(stamp(status.next_due))}.</p>" if daily and status.next_due else "")
     config_id, sequence, created, rules = criteria
-    return f"""{notice_html(notice)}
+    return f"""{notice_html(notice, alert)}
 <section id="schedule" aria-labelledby="schedule-title"><h2 id="schedule-title">Schedule</h2>
 <p>Passes only run while Research Collector is open. Nothing runs while the app is closed or the Mac is asleep.
 If a pass is missed, one catch-up pass runs when the app next opens.</p>
@@ -174,9 +175,10 @@ Publisher routes are off in this build, so a pass does not search publishers yet
 </section>
 <section id="backups" aria-labelledby="auto-title"><h2 id="auto-title">Backups</h2>
 <form action="/settings/backup" method="post">{hidden("csrf", csrf)}
-<label style="font-weight:500"><input type="radio" name="auto_backup" value="on"{checked(values['auto_backup'] == 'on')}> Make an automatic backup each day the app is open (recommended)</label>
-<label style="font-weight:500"><input type="radio" name="auto_backup" value="off"{checked(values['auto_backup'] == 'off')}> Only when I choose</label>
-<p></p><button type="submit">Save</button></form>
+<fieldset class="choices"><legend>Automatic backups</legend>
+<label class="choice"><input type="radio" name="auto_backup" value="on"{checked(values['auto_backup'] == 'on')}> Make an automatic backup each day the app is open (recommended)</label>
+<label class="choice"><input type="radio" name="auto_backup" value="off"{checked(values['auto_backup'] == 'off')}> Only when I choose</label></fieldset>
+<p><button type="submit">Save</button></p></form>
 <p class="muted small">A copy is also made before every app update and before every restore. <a href="/backups">Go to Backups</a></p></section>
 {appearance_section(csrf, values)}
 <section aria-labelledby="criteria-title"><h2 id="criteria-title">Research criteria</h2>
