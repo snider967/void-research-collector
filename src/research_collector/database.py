@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -308,7 +308,7 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version == SCHEMA_VERSION:
                     return
-                if version not in (0, 1, 2, 3, 4, 5, 6):
+                if version not in (0, 1, 2, 3, 4, 5, 6, 7):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
                 if version == 0:
                     install_foundation(connection)
@@ -323,7 +323,9 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                     upgrade_to_v5(connection)
                 if version <= 5:
                     upgrade_to_v6(connection)
-                upgrade_to_v7(connection)
+                if version <= 6:
+                    upgrade_to_v7(connection)
+                upgrade_to_v8(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -707,4 +709,20 @@ SCHEMA_V7 = (
 
 def upgrade_to_v7(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA_V7:
+        connection.execute(statement)
+
+
+# Schema 8 makes the permission history append-only, like every other audit
+# table. No row changes.
+# The internet-route guard on route_permissions reads routes.network, so that
+# column cannot be edited either.
+SCHEMA_V8 = (
+    *_append_only("permission_events"),
+    """CREATE TRIGGER routes_network_fixed BEFORE UPDATE OF network ON routes
+        BEGIN SELECT RAISE(ABORT, 'route networks cannot be changed in this build'); END""",
+)
+
+
+def upgrade_to_v8(connection: sqlite3.Connection) -> None:
+    for statement in SCHEMA_V8:
         connection.execute(statement)

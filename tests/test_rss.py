@@ -59,6 +59,43 @@ class FetchFeedTest(unittest.TestCase):
             self.assertEqual(caught.exception.error_class, error_class)
         self.assertEqual(caught.exception.error_class, "timeout")
 
+    def test_a_redirect_is_refused_not_followed(self):
+        with patch("research_collector.rss.urlopen", side_effect=HTTPError("u", 302, "", {}, None)), \
+                self.assertRaises(AdapterError) as caught:
+            fetch_feed("https://www.cbc.ca/webfeed/rss/rss-canada-newbrunswick")
+        self.assertEqual(caught.exception.error_class, "access_denied")
+
+    def test_the_opener_does_not_follow_redirects(self):
+        import http.server
+        import threading
+
+        from research_collector import rss
+
+        requested = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requested.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        try:
+            server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        except OSError:
+            self.skipTest("this host does not permit localhost TCP")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with self.assertRaises(HTTPError) as caught:
+            rss.urlopen(f"http://127.0.0.1:{server.server_port}/feed", timeout=5)
+        self.assertEqual((caught.exception.code, requested), (302, ["/feed"]))
+
     def test_adapter_uses_the_injected_fetch_and_has_one_page(self):
         adapter = CbcRssDiscovery(fetch=lambda url: RSS)
         page = adapter.discover(0)

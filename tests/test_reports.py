@@ -8,9 +8,12 @@ from contextlib import closing
 import csv
 from datetime import UTC, date, datetime, timedelta
 import io
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import unittest
+from unittest.mock import patch
 import xml.dom.minidom
 import zipfile
 
@@ -61,6 +64,12 @@ class ReportTest(unittest.TestCase):
             record_decision(self.database, cid, "initial", "include")
             self.assertEqual(record_decision(self.database, cid, "fulltext", "include").status, "recorded")
         return cid
+
+    def test_a_screening_problem_means_the_totals_do_not_reconcile(self):
+        with patch("research_collector.reports.included_totals", return_value=([], ["Two copies are included."])):
+            totals = current_totals(self.database)
+        self.assertFalse(totals.reconciled)
+        self.assertIn("Two copies are included.", totals.problems)
 
     def test_totals_reconcile_and_samples_never_count(self):
         self.article("cbc")
@@ -212,6 +221,25 @@ class ScheduleTest(unittest.TestCase):
     def test_manual_pass(self):
         result = run_pass(self.database, "manual")
         self.assertEqual(result.outcome, "complete")
+
+    def test_an_unexpected_error_still_closes_the_pass(self):
+        with patch("research_collector.research.assessment.assess_all", side_effect=LookupError("gone")):
+            result = run_pass(self.database, "manual")
+        self.assertEqual(result.outcome, "failed")
+        self.assertIsNotNone(result.finished_at)
+        self.assertIn("LookupError", result.summary)
+
+    def test_due_time_follows_the_clock_change(self):
+        previous = os.environ.get("TZ")
+        self.addCleanup(time.tzset)
+        self.addCleanup(lambda: os.environ.__setitem__("TZ", previous) if previous is not None else os.environ.pop("TZ"))
+        os.environ["TZ"] = "America/Moncton"
+        time.tzset()
+        # November 1, 2026, 03:00 local, just after the change from daylight to standard time:
+        # the last 09:00 was the day before, at 09:00 daylight time (12:00 UTC).
+        self.assertEqual(last_due(datetime(2026, 11, 1, 7, tzinfo=UTC), "09:00"), datetime(2026, 10, 31, 12, tzinfo=UTC))
+        # March 8, 2026, 05:00 local, after the change to daylight time: the last 09:00 was March 7 at 13:00 UTC.
+        self.assertEqual(last_due(datetime(2026, 3, 8, 8, tzinfo=UTC), "09:00"), datetime(2026, 3, 7, 13, tzinfo=UTC))
 
 
 if __name__ == "__main__":

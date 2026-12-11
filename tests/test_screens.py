@@ -210,6 +210,8 @@ class BulkLinkTest(ScreenTest):
         for body in (repeated, multipart({"csrf": "a", "other": "b"}, {"file": ("f", b"")}), multipart({"csrf": "a"}, {}), b"junk"):
             with self.subTest(body=body[:40]), self.assertRaises(UploadError):
                 parse_form_data(content_type, body, {"csrf"}, {"file"})
+        with self.assertRaises(UploadError):  # a header that is not ASCII is refused, not a server error
+            parse_form_data(content_type + "; name=\u00e9", good, {"csrf"}, {"file"})
 
 
 class ReferenceScreenTest(ScreenTest):

@@ -27,6 +27,7 @@ import sqlite3
 from ..articles import record_event
 from ..database import connect, utc_now
 from . import counting, language
+from .duplicates import refresh_group_of
 from .criteria import GROUPS, GROUP_LABELS, IMPLEMENTATION_SETTINGS, alias_texts, criteria_terms
 from .matching import Matcher, geographic_evidence, group_results
 
@@ -68,6 +69,7 @@ def set_publication_date(database: Path, collection_id: str, value: date | None,
             (text, source if value else None, row[0]),
         )
         record_event(connection, row[0], "publication_date", None, None, f"{text or 'cleared'} ({source})", now)
+        refresh_group_of(connection, row[0], now)
 
 
 def _date_result(published: str | None, source: str | None, start: date, end: date) -> str:
@@ -98,8 +100,10 @@ def evaluate(headline, body, completeness, published, date_source, rules, settin
             f"Published {published}, outside {start.isoformat()} to {end.isoformat()}.")
     elif date_result == "unknown":
         add("review", "date_unknown", "The original publication date is not confirmed.")
-    if lang_label == "not_english":
+    if lang_label == "not_english" and content == "complete":
         add("mismatch", "not_english", "The text reads as French, not English.")
+    elif lang_label == "not_english":  # part of a text is not enough to rule an article out
+        add("review", "language_uncertain", "The available text reads as French; the full text is needed to confirm.")
     elif lang_label == "uncertain":
         add("review", "language_uncertain", "The language check could not confirm English.")
     if content == "incomplete":

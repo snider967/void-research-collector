@@ -169,6 +169,17 @@ class PermissionTest(Base):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM permission_events").fetchone()[0], before + 1)
             self.assertEqual(decide(connection, route, "export").state, "denied")
 
+    def test_a_route_cannot_be_moved_off_the_internet_by_editing_it(self):
+        with closing(connect(self.database)) as connection:
+            with self.assertRaises(sqlite3.IntegrityError), connection:
+                connection.execute("UPDATE routes SET network = 'none' WHERE network <> 'none'")
+
+    def test_permission_history_is_append_only(self):
+        with closing(connect(self.database)) as connection:
+            for statement in ("UPDATE permission_events SET state = 'permitted'", "DELETE FROM permission_events"):
+                with self.subTest(statement=statement), self.assertRaises(sqlite3.IntegrityError), connection:
+                    connection.execute(statement)
+
     def test_discovery_job_on_unpermitted_route_is_restricted_without_calling_adapter(self):
         route = self.route("global", "rss-feeds")
         job_id = self.new_job(route)

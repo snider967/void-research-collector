@@ -25,7 +25,7 @@ import socket
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
 from . import __version__
@@ -96,6 +96,14 @@ def _iso(value: str | None) -> date | None:
         return None
 
 
+class _RefuseRedirects(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # the 30x then arrives as an HTTPError and nothing else is requested
+
+
+urlopen = build_opener(_RefuseRedirects).open
+
+
 def fetch_feed(url: str) -> bytes:
     """One polite request for one feed, with classified failures. Never follows a link to another site."""
     parts = urlsplit(url)
@@ -104,14 +112,14 @@ def fetch_feed(url: str) -> bytes:
     request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/xml"})
     try:
         with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            if urlsplit(response.geturl()).hostname not in FEED_HOSTS:
-                raise AdapterError("access_denied", "The feed moved to another site, so it was not read.")
             data = response.read(MAX_FEED_BYTES + 1)
     except HTTPError as error:
         if error.code == 429:
             retry = error.headers.get("Retry-After") if error.headers else None
             raise AdapterError("rate_limited", "CBC asked the app to slow down.",
                                float(retry) if retry and retry.isdigit() else None) from error
+        if 300 <= error.code < 400:
+            raise AdapterError("access_denied", "The feed moved to another address, so it was not read.") from error
         if error.code in (401, 403):
             raise AdapterError("access_denied", "CBC refused the request. The route was stopped.") from error
         if error.code >= 500:

@@ -95,7 +95,7 @@ class PerformancePathsTest(unittest.TestCase):
         self.assertEqual({row.collection_id: row.queue for row in queue_rows(self.database)}, expected)
 
     def test_schema_7_adds_the_indexes(self):
-        self.assertEqual(SCHEMA_VERSION, 7)
+        self.assertGreaterEqual(SCHEMA_VERSION, 7)
         with closing(connect(self.database)) as connection:
             names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
         for statement in SCHEMA_V7:

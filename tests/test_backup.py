@@ -120,6 +120,14 @@ class BackupTest(unittest.TestCase):
             delete_backup(self.database, list_backups(self.database)[0].name)
         self.assertIn("deleted", delete_backup(self.database, manual.name))
 
+    def test_a_name_that_disagrees_with_the_manifest_is_treated_as_imported(self):
+        daily = create_backup(self.database, "daily", now=T0)
+        renamed = daily.path.with_name(daily.name.replace("-daily.zip", "-manual.zip"))
+        daily.path.rename(renamed)
+        (info,) = list_backups(self.database)
+        self.assertEqual((info.name, info.kind), (renamed.name, "imported"))
+        self.assertEqual(prune(self.database), [])
+
     def test_daily_backup_only_once_a_day(self):
         self.assertIsNotNone(ensure_daily_backup(self.database, T0))
         self.assertIsNone(ensure_daily_backup(self.database, T0 + timedelta(minutes=5)))
@@ -149,6 +157,23 @@ class UpgradeBackupTest(unittest.TestCase):
                 upgrade_to_v4(connection)
                 upgrade_to_v5(connection)
                 connection.execute("PRAGMA user_version = 5")
+
+    def test_a_schema_7_database_gains_the_audit_guards(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "research.sqlite3"
+            initialize(path)
+            with closing(sqlite3.connect(path)) as connection, connection:
+                for name in ("permission_events_append_only_update", "permission_events_append_only_delete",
+                             "routes_network_fixed"):
+                    connection.execute(f"DROP TRIGGER {name}")
+                connection.execute("PRAGMA user_version = 7")
+            initialize(path)
+            with closing(connect(path)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+                with self.assertRaises(sqlite3.IntegrityError), connection:
+                    connection.execute("DELETE FROM permission_events")
+            [copy] = list_backups(path)
+            self.assertEqual((copy.kind, copy.schema_version), ("pre_upgrade", 7))
 
     def test_upgrade_makes_a_verified_copy_first_and_it_can_roll_back(self):
         with TemporaryDirectory() as directory:

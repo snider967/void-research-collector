@@ -22,6 +22,8 @@ class UploadedFile:
 
 def boundary_of(content_type: str) -> str | None:
     """Return the boundary of a multipart/form-data Content-Type, or None."""
+    if not content_type.isascii():
+        return None
     kind, _, parameters = content_type.partition(";")
     if kind.strip().lower() != "multipart/form-data":
         return None
