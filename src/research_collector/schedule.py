@@ -18,12 +18,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 import re
-import sqlite3
 import threading
 
 from . import appearance
 from .backup import MAINTENANCE, BackupError, ensure_daily_backup
 from .database import connect, utc_now
+from .errorlog import log_error
 
 DEFAULTS = {"schedule": "manual", "schedule_time": "09:00", "auto_backup": "on", "onboarding": "show",
             **appearance.DEFAULTS}
@@ -66,8 +66,12 @@ def last_due(now: datetime, at: str) -> datetime:
     """The most recent scheduled moment at or before now, in the Mac's local time."""
     local = now.astimezone()
     hour, minute = map(int, at.split(":"))
-    due = datetime.combine(local.date(), time(hour, minute), local.tzinfo)
-    return due if due <= local else due - timedelta(days=1)
+    # A naive time made aware with astimezone() takes that day's own offset, so
+    # yesterday's time is right across a daylight-saving change.
+    due = datetime.combine(local.date(), time(hour, minute)).astimezone()
+    if due > local:
+        due = datetime.combine(local.date() - timedelta(days=1), time(hour, minute)).astimezone()
+    return due
 
 
 @dataclass
@@ -135,7 +139,8 @@ def run_pass(database: Path, trigger: str, due_at: datetime | None = None) -> Pa
                        f"{report.near_proposed} possible near cop{'y' if report.near_proposed == 1 else 'ies'} found. "
                        "Publisher routes are off, so no new articles were searched for. No decisions were made.")
             outcome = "complete"
-        except (sqlite3.Error, RuntimeError) as error:
+        except Exception as error:  # the row must always be closed, or the pass shows as running forever
+            log_error(database, error)
             summary, outcome = f"The pass stopped: {type(error).__name__}. Saved work is unchanged.", "failed"
         with closing(connect(database)) as connection, connection:
             connection.execute("UPDATE scheduled_passes SET finished_at = ?, outcome = ?, summary = ? WHERE id = ?",
@@ -149,8 +154,8 @@ def tick(database: Path, now: datetime | None = None, *, launch: bool = False) -
     if settings(database)["auto_backup"] == "on":
         try:
             ensure_daily_backup(database, now)
-        except BackupError:
-            pass  # shown on the Backups page as "no backup today"; the pass still runs
+        except BackupError as error:
+            log_error(database, error)  # shown on the Backups page as "no backup today"; the pass still runs
     current = status(database, now)
     if current.missed is None:
         return None
@@ -172,8 +177,8 @@ class Scheduler(threading.Thread):
         while True:
             try:
                 tick(self.database, launch=launch)
-            except Exception:  # never let a background failure stop the app; the pages show what happened
-                pass
+            except Exception as error:  # never let a background failure stop the app
+                log_error(self.database, error)
             launch = False
             if self.stopping.wait(self.interval):
                 return

@@ -15,7 +15,6 @@ import re
 import shutil
 import subprocess
 import sys
-import traceback
 
 from contextlib import closing
 from datetime import UTC, date, datetime
@@ -32,6 +31,7 @@ from .collection import (
 from .coverage import LIMITATION, STATUS_LABELS, coverage_matrix, route_status_counts
 from .coverage import reference_sensitivity
 from .database import OPERATIONS, connect, read_foundation
+from .errorlog import log_error
 from .jobs import ACTIONS as JOB_ACTIONS, change_state, load_job, recover_interrupted
 from .link_import import (
     LinkFileError, parse_link_csv, parse_pasted_links, preview_links, save_links, source_lookup,
@@ -104,21 +104,6 @@ OPERATION_LABELS = {
     "backup": "backup",
 }
 PERMISSION_LABELS = {"permitted": "Permitted", "unknown": "Waiting for guidance", "denied": "Not permitted"}
-
-
-def log_error(database: Path, error: Exception) -> None:
-    """Record where an unexpected error happened, without any message text or research content."""
-    try:
-        folder = database.parent / "logs"
-        folder.mkdir(mode=0o700, exist_ok=True)
-        log = folder / "errors.log"
-        if log.exists() and log.stat().st_size > 512_000:
-            log.replace(folder / "errors.1.log")
-        frames = " < ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in reversed(traceback.extract_tb(error.__traceback__)))
-        with log.open("a", encoding="utf-8") as handle:
-            handle.write(f"{datetime.now(UTC).isoformat(timespec='seconds')} {type(error).__name__} at {frames}\n")
-    except OSError:
-        pass
 
 
 def reveal_folder(folder: Path) -> None:

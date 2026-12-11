@@ -284,7 +284,7 @@ def list_backups(database: Path) -> list[BackupInfo]:
             info = read_backup(path)
             own = OWN_NAME.fullmatch(path.name)
             if not own or own.group(2) != info.kind:
-                info.kind = "imported" if not own else info.kind
+                info.kind = "imported"
         except BackupError as error:
             stat = path.stat()
             info = BackupInfo(path.name, path, "imported",

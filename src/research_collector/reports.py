@@ -181,7 +181,7 @@ def current_totals(database: Path, log: list[LogRow] | None = None) -> Totals:
     mismatches.extend(f"{name} has included articles but is not a study outlet." for name in sorted(extra))
     samples = sum(1 for r in log if r.sample and r.status == QUEUES["included"])
     return Totals(outlets, sum(o[1] for o in outlets), sum(o[2] for o in outlets), problems + mismatches,
-                  not mismatches, samples)
+                  not (problems or mismatches), samples)
 
 
 def period(database: Path) -> tuple[date, date, str]:

@@ -188,6 +188,12 @@ class AssessmentTest(Base):
                 self.assertEqual(result.status, "needs_review")
                 self.assertIn(code, [r["code"] for r in result.reasons])
 
+    def test_incomplete_text_is_never_declared_not_english(self):
+        result = assess_article(self.database, self.article(FRENCH + " transgender school", complete=False))
+        self.assertEqual(result.status, "needs_review")
+        self.assertNotIn("not_english", [r["code"] for r in result.reasons if r["kind"] == "mismatch"])
+        self.assertIn("language_uncertain", [r["code"] for r in result.reasons])
+
     def test_no_text_is_unresolved_and_headline_is_searched(self):
         cid = self.article(text=None, headline="Transgender students and the school board")
         result = assess_article(self.database, cid)
@@ -228,6 +234,17 @@ class DuplicateTest(Base):
         self.assertEqual(rep[0], b)
         self.assertEqual(detect_duplicates(self.database).exact_grouped, 0)  # idempotent
         self.assertIn("represents", set_representative(self.database, a))
+
+    def test_dates_entered_after_grouping_choose_the_representative(self):
+        later = self.article(published=None)
+        earlier = self.article(published=None)
+        detect_duplicates(self.database)
+        self.assertEqual(self.sql("SELECT representative_article_id FROM duplicate_groups"), [(None,)])
+        set_publication_date(self.database, later, date(2024, 2, 1))
+        set_publication_date(self.database, earlier, date(2024, 1, 1))
+        (rep,) = self.sql("SELECT collection_id FROM articles WHERE id = "
+                          "(SELECT representative_article_id FROM duplicate_groups)")
+        self.assertEqual(rep[0], earlier)
 
     def test_unknown_or_tied_dates_need_the_researcher(self):
         self.article(published=None)

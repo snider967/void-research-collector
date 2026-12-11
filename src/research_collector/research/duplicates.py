@@ -100,6 +100,13 @@ def _join(connection, a: int, b: int, basis: str, now: str) -> bool:
     return True
 
 
+def refresh_group_of(connection, article_id: int, now: str) -> None:
+    """Re-choose the default representative of the article's group, for example after its date changed."""
+    row = connection.execute("SELECT group_id FROM duplicate_members WHERE article_id = ?", (article_id,)).fetchone()
+    if row:
+        _refresh_representative(connection, row[0], now)
+
+
 def _included(connection, article_id: int) -> bool:
     decision = effective(connection, article_id, "fulltext")
     return bool(decision and decision.action == "include")
