@@ -371,6 +371,15 @@ class Structure(HTMLParser):
             self.in_button += data
 
 
+class WordingTest(PageTest):
+    def test_no_page_asks_for_pasted_article_text(self):
+        # There is no form for pasting article text, so no page may ask for it (review, December 11).
+        for path in PAGES:
+            page = self.page(path).lower()
+            for phrase in ("paste it on", "paste the article", "paste the text"):
+                self.assertNotIn(phrase, page, path)
+
+
 class AccessibilitySmokeTest(PageTest):
     def test_every_page_meets_the_basics(self):
         cid = self.article()

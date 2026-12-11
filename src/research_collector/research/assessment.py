@@ -167,6 +167,32 @@ def assess_all(database: Path) -> list[AssessmentSummary]:
         return [_assess(connection, row[0], row[1:], now, config) for row in rows]
 
 
+def _inputs(config_id, settings, digest, completeness, headline, published, date_source) -> str:
+    """Everything an assessment depends on. A different value means the article needs checking again."""
+    algorithms = "+".join(settings[k] for k in ("matching_version", "language_version", "word_count_version"))
+    return sha256(json.dumps(
+        [config_id, algorithms, digest, completeness, headline, published, date_source], ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
+
+
+def stale_articles(database: Path) -> list[str]:
+    """Collection IDs whose latest check was made before their text, date, headline or criteria changed."""
+    with closing(connect(database)) as connection:
+        config_id, document = latest_config(connection)
+        settings = document["implementation_settings"]
+        rows = connection.execute(
+            """SELECT a.collection_id, a.headline, a.published_date, a.published_date_source,
+                      v.content_sha256, v.completeness, s.inputs_sha256
+               FROM articles AS a
+               JOIN assessments AS s ON s.id = (SELECT MAX(id) FROM assessments WHERE article_id = a.id)
+               LEFT JOIN article_versions AS v ON v.id = (
+                   SELECT id FROM article_versions WHERE article_id = a.id ORDER BY revision DESC LIMIT 1)
+               WHERE a.project_id = 1 AND a.origin != 'foundation_demo' ORDER BY a.id"""
+        ).fetchall()
+    return [cid for cid, headline, published, source, digest, completeness, inputs in rows
+            if _inputs(config_id, settings, digest, completeness, headline, published, source) != inputs]
+
+
 def _assess(connection, collection_id, row, now, config=None) -> AssessmentSummary:
     article_id, headline, published, date_source = row
     config_id, document = config or latest_config(connection)
@@ -181,9 +207,7 @@ def _assess(connection, collection_id, row, now, config=None) -> AssessmentSumma
     ).fetchone()
     version_id, completeness, digest = version if version else (None, None, None)
     algorithms = "+".join(settings[k] for k in ("matching_version", "language_version", "word_count_version"))
-    inputs = sha256(json.dumps(
-        [config_id, algorithms, digest, completeness, headline, published, date_source], ensure_ascii=False,
-    ).encode("utf-8")).hexdigest()
+    inputs = _inputs(config_id, settings, digest, completeness, headline, published, date_source)
     existing = connection.execute(
         "SELECT id, automated_status, reasons_json FROM assessments WHERE article_id = ? AND inputs_sha256 = ?",
         (article_id, inputs),

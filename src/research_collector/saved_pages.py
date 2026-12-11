@@ -289,7 +289,7 @@ def read_saved_page(filename: str, data: bytes) -> SavedPage:
     if page.published is None:
         page.problems.append("No publication date was found; you can add it when screening.")
     if page.words < MIN_WORDS:
-        page.problems.append("Little or no article text was found. Paste the text by hand instead.")
+        page.problems.append("Little or no article text was found. Save the page again once the whole article shows, and choose it again.")
     return page
 
 

@@ -173,7 +173,8 @@ def import_manual_text(database: Path, collection_id: str, text: str, complete: 
             return ImportResult("invalid", "The text is empty. Nothing was saved.", collection_id)
         status = store_version(connection, article_id, route, body, complete, "manual_text", now)
         if status == "unchanged":
-            return ImportResult("unchanged", f"{collection_id} already has this exact text.", collection_id)
+            return ImportResult("unchanged", f"{collection_id} already has this exact text, marked the same way.",
+                                collection_id)
         state = "complete" if complete else "marked incomplete"
         return ImportResult("added", f"Saved text for {collection_id} ({state}).", collection_id)
 
@@ -183,14 +184,16 @@ def store_version(
     origin: str, now: str,
 ) -> str:
     digest = sha256(body.encode("utf-8")).hexdigest()
-    if connection.execute(
-        "SELECT 1 FROM article_versions WHERE article_id = ? AND content_sha256 = ?", (article_id, digest)
-    ).fetchone():
+    completeness = "complete" if complete else "incomplete"
+    latest = connection.execute(
+        "SELECT content_sha256, completeness FROM article_versions WHERE article_id = ? ORDER BY revision DESC LIMIT 1",
+        (article_id,),
+    ).fetchone()
+    if latest == (digest, completeness):
         return "unchanged"
     revision = connection.execute(
         "SELECT COALESCE(MAX(revision), 0) + 1 FROM article_versions WHERE article_id = ?", (article_id,)
     ).fetchone()[0]
-    completeness = "complete" if complete else "incomplete"
     connection.execute(
         """INSERT INTO article_versions (article_id, revision, body_text, content_sha256, completeness,
                origin, route_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",

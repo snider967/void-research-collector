@@ -297,7 +297,7 @@ def _compare_href(view: ArticleView, queue: str, a: int | None = None, b: int | 
 def _revisions_card(view: ArticleView, queue: str) -> str:
     if len(view.revisions) < 2:
         return ""
-    origins = {"manual_text": "Pasted by you", "retrieval": "Downloaded"}
+    origins = {"manual_text": "Saved by you", "retrieval": "Downloaded"}
     rows = "".join(
         f"<li>Revision {revision} · {escape(origins.get(origin, origin))} · "
         f"{escape('Complete' if completeness == 'complete' else 'Incomplete')}"

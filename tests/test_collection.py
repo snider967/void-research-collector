@@ -454,6 +454,16 @@ class IdentityAndImportTest(Base):
             with self.assertRaises(sqlite3.IntegrityError), connection:
                 connection.execute("UPDATE article_events SET detail = 'x'")
 
+    def test_same_text_can_be_marked_complete_and_an_earlier_text_restored(self):
+        cid = add_manual_url(self.database, "synthetic", "https://examples.invalid/1").collection_id
+        self.assertEqual(import_manual_text(self.database, cid, "Text A", False).status, "added")
+        self.assertEqual(import_manual_text(self.database, cid, "Text A", True).status, "added")
+        self.assertEqual(article_state(self.database, cid), ("text_available", None, 2))
+        self.assertEqual(import_manual_text(self.database, cid, "Text B", True).status, "added")
+        self.assertEqual(import_manual_text(self.database, cid, "Text A", True).status, "added")  # back to A
+        self.assertEqual(import_manual_text(self.database, cid, "Text A", True).status, "unchanged")
+        self.assertEqual(self.count("SELECT body_text FROM article_versions ORDER BY revision DESC LIMIT 1"), "Text A")
+
     def test_manual_text_versions_and_incomplete_text_stays_unresolved(self):
         cid = add_manual_url(self.database, "synthetic", "https://examples.invalid/1").collection_id
         result = import_manual_text(self.database, cid, "First paragraph.\r\n\r\nSecond", complete=False)
