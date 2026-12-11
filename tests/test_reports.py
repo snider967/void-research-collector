@@ -153,6 +153,17 @@ class ReportTest(unittest.TestCase):
         with closing(connect(self.database)) as connection, self.assertRaises(Exception):
             connection.execute("UPDATE corpus_snapshots SET article_total = 9")
 
+    def test_a_check_made_before_the_text_changed_does_not_count(self):
+        cid = self.article("cbc", include=False)
+        checked = lambda: {c.key: c for c in final_checks(self.database, today=date(2027, 1, 5))}["checked"]
+        self.assertTrue(checked().ok)
+        import_manual_text(self.database, cid, TEXT * 4, True)
+        stale = checked()
+        self.assertFalse(stale.ok)
+        self.assertIn("changed since", stale.detail)
+        assess_all(self.database)
+        self.assertTrue(checked().ok)
+
     def test_preliminary_snapshot_any_time_and_corpus_export_obeys_permissions(self):
         self.article("cbc")  # text kept, export not permitted
         self.article("ctv")  # text kept and export permitted

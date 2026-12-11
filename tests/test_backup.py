@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import zipfile
 
+from research_collector import __version__
 from research_collector.articles import add_manual_url, import_manual_text
 from research_collector.backup import (
     BackupError, backups_dir, create_backup, delete_backup, ensure_daily_backup, find_backup, list_backups,
@@ -157,6 +158,24 @@ class UpgradeBackupTest(unittest.TestCase):
                 upgrade_to_v4(connection)
                 upgrade_to_v5(connection)
                 connection.execute("PRAGMA user_version = 5")
+
+    def test_a_new_app_version_backs_up_first_even_without_a_schema_change(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "research.sqlite3"
+            initialize(path)
+            initialize(path)
+            self.assertEqual(list_backups(path), [])  # same version: no copy
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.execute("UPDATE settings SET value = '0.0.1' WHERE key = 'app_version'")
+            initialize(path)
+            [copy] = list_backups(path)
+            self.assertEqual(copy.kind, "pre_upgrade")
+            self.assertIn("0.0.1", copy.note)
+            with closing(connect(path)) as connection:
+                self.assertEqual(connection.execute(
+                    "SELECT value FROM settings WHERE key = 'app_version'").fetchone()[0], __version__)
+            initialize(path)
+            self.assertEqual(len(list_backups(path)), 1)
 
     def test_a_schema_7_database_gains_the_audit_guards(self):
         with TemporaryDirectory() as directory:

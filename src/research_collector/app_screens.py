@@ -244,7 +244,7 @@ HELP = """
 <ol class="steps">
 <li><span class="what"><strong>Save articles.</strong> On <a href="/collect">Collect</a>, add an article link, many links from a CSV
 file, or pages you saved from the browser.</span></li>
-<li><span class="what"><strong>Add the text.</strong> Paste the article's text, or download it where a route is permitted.</span></li>
+<li><span class="what"><strong>Add the text.</strong> Import the page you saved from the browser on <a href="/collect#saved-pages">Collect</a>, or download it where a route is permitted.</span></li>
 <li><span class="what"><strong>Check articles.</strong> On <a href="/screen">Screen</a>, choose Check articles. This marks terms and
 New Brunswick places and finds duplicates. It never decides for you.</span></li>
 <li><span class="what"><strong>Screen in two stages.</strong> Initial screening, then full text. An exclusion always needs a reason.</span></li>

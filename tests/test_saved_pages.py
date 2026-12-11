@@ -65,7 +65,7 @@ class ReadSavedPageTest(PageTest):
         self.assertIn("No publication date was found; you can add it when screening.", page.problems)
         empty = read_saved_page("empty.html", b"<html><body><p>Too short.</p></body></html>")
         self.assertFalse(empty.ready)
-        self.assertIn("Paste the text by hand instead.", " ".join(empty.problems))
+        self.assertIn("Save the page again once the whole article shows", " ".join(empty.problems))
 
     def test_unreadable_files_are_refused(self):
         for name, data in (("notes.txt", b"hello"), ("x.webarchive", b"<?xml version='1.0'?><plist/>"),

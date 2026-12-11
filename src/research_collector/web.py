@@ -862,7 +862,8 @@ class FoundationHandler(BaseHTTPRequestHandler):
             exports = connection.execute("SELECT COUNT(*) FROM export_history").fetchone()[0]
         steps = [
             ('<a href="/collect#add-link">Save an article link</a>, one at a time or from a file.', "", bool(rows)),
-            ('Add the article\'s text: paste it on <a href="/collect#add-link">Collect</a>.', "", texts > 0),
+            ('Add the article\'s text: import the page you saved from the browser on '
+             '<a href="/collect#saved-pages">Collect</a>.', "", texts > 0),
             ('<a href="/screen">Check articles</a>, so terms and places are marked.', "", count("to_check") == 0 and bool(rows)),
             ('Make your first screening decision on <a href="/screen">Screen</a>.', "", decided > 0),
             ('<a href="/backups">Make a backup</a>, and keep a copy on another drive.', "", latest is not None),

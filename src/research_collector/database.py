@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
 
+from . import __version__
+
 SCHEMA_VERSION = 8
 
 SCHEMA_V1 = (
@@ -287,16 +289,35 @@ def schema_of(path: Path) -> int:
         return connection.execute("PRAGMA user_version").fetchone()[0]
 
 
+def app_version_of(path: Path) -> str | None:
+    """The app version that last opened this database, or None if none was recorded."""
+    with closing(connect(path)) as connection:
+        try:
+            row = connection.execute("SELECT value FROM settings WHERE key = 'app_version'").fetchone()
+        except sqlite3.OperationalError:  # schema 5 and earlier have no settings table
+            return None
+    return row[0] if row else None
+
+
+def _record_app_version(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('app_version', ?, ?) "
+        "ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at "
+        "WHERE value <> excluded.value", (__version__, utc_now()))
+
+
 def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
     """Create or upgrade the database. An existing database is copied to the
     backups folder before any upgrade, so the previous app version can be
     restored with matching data."""
     if backup_before_upgrade and path.exists() and path.stat().st_size:
         version = schema_of(path)
-        if 0 < version < SCHEMA_VERSION:
+        previous = app_version_of(path) if version else None
+        if 0 < version < SCHEMA_VERSION or version == SCHEMA_VERSION and previous != __version__:
             from .backup import create_backup
 
-            create_backup(path, "pre_upgrade", note=f"Before the upgrade from schema {version} to {SCHEMA_VERSION}.")
+            create_backup(path, "pre_upgrade", note=f"Before the update from version {previous or 'unknown'} "
+                                                    f"(schema {version}) to {__version__} (schema {SCHEMA_VERSION}).")
     with closing(connect(path)) as connection:
         # Table rebuilds in v3 follow SQLite's documented procedure, which
         # needs foreign key enforcement off outside the transaction and a
@@ -307,6 +328,7 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                 connection.execute("BEGIN IMMEDIATE")
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version == SCHEMA_VERSION:
+                    _record_app_version(connection)
                     return
                 if version not in (0, 1, 2, 3, 4, 5, 6, 7):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
@@ -329,6 +351,7 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                _record_app_version(connection)
         finally:
             connection.execute("PRAGMA foreign_keys = ON")
 
@@ -715,8 +738,28 @@ def upgrade_to_v7(connection: sqlite3.Connection) -> None:
 # Schema 8 makes the permission history append-only, like every other audit
 # table. No row changes.
 # The internet-route guard on route_permissions reads routes.network, so that
-# column cannot be edited either.
+# column cannot be edited either. article_versions is rebuilt without its
+# one-hash-per-article rule, so the same text can be saved again as a new
+# revision: to mark it complete, or to go back to an earlier text.
 SCHEMA_V8 = (
+    """CREATE TABLE article_versions_v8 (
+        id INTEGER PRIMARY KEY,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        revision INTEGER NOT NULL CHECK (revision >= 1),
+        body_text TEXT NOT NULL CHECK (length(body_text) > 0),
+        content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+        completeness TEXT NOT NULL CHECK (completeness IN ('complete', 'incomplete')),
+        origin TEXT NOT NULL CHECK (origin IN ('manual_text', 'retrieval')),
+        route_id INTEGER NOT NULL REFERENCES routes(id),
+        recorded_at TEXT NOT NULL,
+        UNIQUE (article_id, revision)
+    )""",
+    """INSERT INTO article_versions_v8 (id, article_id, revision, body_text, content_sha256, completeness,
+           origin, route_id, recorded_at)
+       SELECT id, article_id, revision, body_text, content_sha256, completeness, origin, route_id, recorded_at
+       FROM article_versions""",
+    "DROP TABLE article_versions",
+    "ALTER TABLE article_versions_v8 RENAME TO article_versions",
     *_append_only("permission_events"),
     """CREATE TRIGGER routes_network_fixed BEFORE UPDATE OF network ON routes
         BEGIN SELECT RAISE(ABORT, 'route networks cannot be changed in this build'); END""",

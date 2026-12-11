@@ -29,7 +29,7 @@ from .database import connect, utc_now
 from .office import ZIP_TIME, stamp, to_csv
 from .permissions import decide, route_by_id
 from .reports import COUNTING_VERSION, current_totals, local_today, outlet_docx, period, record_export, research_log
-from .research.assessment import latest_config
+from .research.assessment import latest_config, stale_articles
 from .research.screening import effective_all
 from .research.workspace import QUEUES
 
@@ -78,10 +78,13 @@ def final_checks(database: Path, today: date | None = None, now: datetime | None
         (f"{active} publisher collection job(s) are still unfinished. " if active else "")
         + "Coverage cannot be proven complete: a finished pass does not show that every article was found. "
         "Describe the coverage limits in the acknowledgement.", False, "/sources"))
+    unchecked, stale = count("to_check"), len(stale_articles(database))
     checks.append(Check(
-        "checked", "Every article has been checked", count("to_check") == 0,
-        f"{count('to_check')} article(s) have not been checked yet." if count("to_check") else "All saved articles were checked.",
-        True, "/screen?queue=to_check"))
+        "checked", "Every article has been checked", unchecked == 0 and stale == 0,
+        " ".join(([f"{unchecked} article(s) have not been checked yet."] if unchecked else [])
+                 + ([f"{stale} article(s) changed since they were checked. Choose Check articles on Screen."]
+                    if stale else [])) or "All saved articles were checked.",
+        True, "/screen?queue=to_check" if unchecked else "/screen"))
     pending = count(*PENDING)
     checks.append(Check(
         "screening", "Screening is complete", pending == 0,
