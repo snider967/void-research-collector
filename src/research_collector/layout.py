@@ -268,7 +268,7 @@ def page(
 <div class="brand"><span class="brand-mark" aria-hidden="true">RC</span>Research Collector</div>
 <nav class="nav" aria-label="Main">{nav}</nav>
 <div class="sidebar-foot">
-<span class="env">Development build · Synthetic data only</span>
+<span class="env">Development build</span>
 <p class="version">Version {escape(__version__)}</p>
 <form action="/quit" method="post">{hidden("csrf", csrf)}<button type="submit" class="secondary">Quit Research Collector</button></form>
 <p>Closing this tab leaves the app running.</p>

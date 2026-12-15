@@ -173,6 +173,10 @@ class RetrievalJobTest(unittest.TestCase):
 
         result = self.step(self.job(), Broken())
         self.assertEqual((result.outcome, result.job.error_class), ("failed", "internal"))
+        # Review 2026-12-15: no Python class name is shown, and the error log records the defect.
+        self.assertNotIn("KeyError", result.job.error_detail)
+        self.assertIn("error log", result.job.error_detail)
+        self.assertTrue(list((self.database.parent / "logs").glob("*")))
 
     def test_permission_is_checked_before_every_article(self):
         self.articles("a", "b")

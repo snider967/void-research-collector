@@ -19,6 +19,8 @@ UNTITLED = "Untitled (no headline saved)"
 STATUS_TONES = {"meets_criteria": "ok", "needs_review": "warn", "mismatch": "bad", "unresolved": ""}
 QUEUE_HINTS = {
     "initial": "Decide whether each article should go on to full-text screening.",
+    "review": "Articles the automated checks could not settle: a mismatch, something to review, or no text yet. "
+              "You decide each one at the initial stage.",
     "initial_deferred": "Articles you set aside at the initial stage.",
     "fulltext": "Read the whole article and decide whether it is included in the study.",
     "fulltext_deferred": "Articles you set aside at the full-text stage.",
@@ -27,7 +29,7 @@ QUEUE_HINTS = {
     "excluded": "Excluded at either stage, with the reason you gave.",
 }
 ACTION_WORDS = {"include": "Included", "exclude": "Excluded", "defer": "Deferred", "undo": "Undone"}
-QUEUE_TABS = ("initial", "fulltext", "initial_deferred", "fulltext_deferred", "included", "excluded", "to_check")
+QUEUE_TABS = ("initial", "review", "fulltext", "initial_deferred", "fulltext_deferred", "included", "excluded", "to_check")
 
 
 def article_href(collection_id: str, queue: str | None = None) -> str:
@@ -65,7 +67,7 @@ def queue_page_body(csrf: str, rows: list[QueueRow], queue: str, notice: str | N
         first = article_href(shown[0].collection_id, queue)
         start = (
             f'<p><a class="button" href="{first}">Start with {escape(shown[0].collection_id)}</a></p>'
-            if queue in ("initial", "fulltext", "initial_deferred", "fulltext_deferred") else ""
+            if queue in ("initial", "review", "fulltext", "initial_deferred", "fulltext_deferred") else ""
         )
         table = f"""{start}<div class="table-wrap"><table><thead><tr><th scope="col">ID</th><th scope="col">Headline</th>
 <th scope="col">Outlet</th><th scope="col">Published</th><th scope="col">Automated check</th>

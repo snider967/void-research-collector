@@ -13,9 +13,11 @@ one, upgrades it if it is older, keeps the research ID counters at their
 highest value so no ID is reused, checks it, and only then swaps it in with
 an atomic rename. If any step fails, the current database is untouched.
 
-Retention: backups you make are kept until you delete them. Automatic daily
-backups are kept for 14 days, then one a week for 8 weeks and one a month for
-12 months. The newest 5 copies made before an app update and the newest 5
+Retention: backups you make are kept until you delete them. Of the automatic
+daily backups, the newest 14 are kept, then the newest of each of the 8 most
+recent weeks and the 12 most recent months that have one. The rule counts
+backups, not days, on purpose: it never keeps less than 14 days' worth, and
+keeps a longer span when the app is not opened every day. The newest 5 copies made before an app update and the newest 5
 made before a restore are kept. Pruning only runs after a new backup has been
 verified, so the last good backup is never removed by a failure.
 """

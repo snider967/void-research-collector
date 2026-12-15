@@ -21,7 +21,7 @@ from pathlib import Path
 import random
 import sqlite3
 
-from .adapters import AdapterError, DiscoveryAdapter, DiscoveryPage
+from .adapters import AdapterError, DiscoveryAdapter, DiscoveryPage, unexpected
 from .articles import allowed_hosts, clean_title, identify_article
 from .database import ACTIVE_JOB_STATES, connect, iso
 from .permissions import OperationNotPermitted, require, route_by_id
@@ -179,9 +179,7 @@ def run_step(
     except AdapterError as error:
         return _record_failure(database, job, owner, now, rng, error)
     except Exception as error:  # an adapter defect must not leave the job running
-        return _record_failure(
-            database, job, owner, now, rng, AdapterError("internal", f"Unexpected {type(error).__name__}"),
-        )
+        return _record_failure(database, job, owner, now, rng, unexpected(database, error))
 
     try:
         return _save_page(database, job, route, owner, now, page, hosts)

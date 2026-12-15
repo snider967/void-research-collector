@@ -12,7 +12,7 @@ from pathlib import Path
 import sqlite3
 import unicodedata
 
-from .adapters import AdapterError, RetrievalAdapter
+from .adapters import AdapterError, RetrievalAdapter, unexpected
 from .database import connect, utc_now
 from .permissions import OperationNotPermitted, Route, find_route, require, route_by_id
 from .urls import InvalidUrl, normalize_url
@@ -144,39 +144,45 @@ def normalize_text(text: str) -> str:
 
 def import_manual_text(database: Path, collection_id: str, text: str, complete: bool) -> ImportResult:
     """Store researcher-supplied article text as a new version when permitted."""
-    now = utc_now()
     with closing(connect(database)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute(
-            "SELECT id, source_slug FROM articles WHERE project_id = 1 AND collection_id = ?",
-            (collection_id,),
-        ).fetchone()
-        if row is None:
-            return ImportResult("invalid", "That collection ID was not found.")
-        article_id, source_slug = row
-        route = find_route(connection, source_slug, MANUAL_ROUTE)
-        try:
-            if route is None:
-                raise LookupError
-            require(connection, route, "text_retention")
-        except (OperationNotPermitted, LookupError):
-            return ImportResult(
-                "blocked",
-                f"Saving article text for {source_name(connection, source_slug)} is waiting for "
-                "permission guidance. Nothing was saved.",
-                collection_id,
-            )
-        if not isinstance(text, str) or "\x00" in text or len(text) > MAX_TEXT_CHARACTERS:
-            return ImportResult("invalid", "The text could not be accepted. Nothing was saved.", collection_id)
-        body = normalize_text(text)
-        if not body.strip():
-            return ImportResult("invalid", "The text is empty. Nothing was saved.", collection_id)
-        status = store_version(connection, article_id, route, body, complete, "manual_text", now)
-        if status == "unchanged":
-            return ImportResult("unchanged", f"{collection_id} already has this exact text, marked the same way.",
-                                collection_id)
-        state = "complete" if complete else "marked incomplete"
-        return ImportResult("added", f"Saved text for {collection_id} ({state}).", collection_id)
+        return save_manual_text(connection, collection_id, text, complete, utc_now())
+
+
+def save_manual_text(
+    connection: sqlite3.Connection, collection_id: str, text: str, complete: bool, now: str,
+) -> ImportResult:
+    """import_manual_text inside the caller's transaction."""
+    row = connection.execute(
+        "SELECT id, source_slug FROM articles WHERE project_id = 1 AND collection_id = ?",
+        (collection_id,),
+    ).fetchone()
+    if row is None:
+        return ImportResult("invalid", "That collection ID was not found.")
+    article_id, source_slug = row
+    route = find_route(connection, source_slug, MANUAL_ROUTE)
+    try:
+        if route is None:
+            raise LookupError
+        require(connection, route, "text_retention")
+    except (OperationNotPermitted, LookupError):
+        return ImportResult(
+            "blocked",
+            f"Saving article text for {source_name(connection, source_slug)} is waiting for "
+            "permission guidance. Nothing was saved.",
+            collection_id,
+        )
+    if not isinstance(text, str) or "\x00" in text or len(text) > MAX_TEXT_CHARACTERS:
+        return ImportResult("invalid", "The text could not be accepted. Nothing was saved.", collection_id)
+    body = normalize_text(text)
+    if not body.strip():
+        return ImportResult("invalid", "The text is empty. Nothing was saved.", collection_id)
+    status = store_version(connection, article_id, route, body, complete, "manual_text", now)
+    if status == "unchanged":
+        return ImportResult("unchanged", f"{collection_id} already has this exact text, marked the same way.",
+                            collection_id)
+    state = "complete" if complete else "marked incomplete"
+    return ImportResult("added", f"Saved text for {collection_id} ({state}).", collection_id)
 
 
 def store_version(
@@ -246,7 +252,7 @@ def retrieve_article(database: Path, collection_id: str, route_key: str, adapter
     except AdapterError as error:
         outcome, detail = "retrieval_failed", f"{error.error_class}: {error.detail}"
     except Exception as error:  # adapter defects are recorded, not raised into the UI
-        outcome, detail = "retrieval_failed", f"internal: {type(error).__name__}"
+        outcome, detail = "retrieval_failed", f"internal: {unexpected(database, error).detail}"
     else:
         outcome, detail = None, None
 

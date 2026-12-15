@@ -26,7 +26,7 @@ from pathlib import Path
 import random
 import sqlite3
 
-from .adapters import AdapterError, RetrievalAdapter, RetrievedText
+from .adapters import AdapterError, RetrievalAdapter, RetrievedText, unexpected
 from .articles import normalize_text, set_state, store_version
 from .database import connect, iso
 from .jobs import (
@@ -108,7 +108,7 @@ def run_retrieval_step(
     except AdapterError as error:
         failure = error
     except Exception as error:  # an adapter defect must not leave the job running
-        failure = AdapterError("internal", f"Unexpected {type(error).__name__}")
+        failure = unexpected(database, error)
     else:
         failure = None
 

@@ -119,7 +119,7 @@ def research_log(database: Path) -> list[LogRow]:
                 for group_name, term in matched.get(assessment[0], ()):
                     terms.setdefault(group_name, set()).add(term)
             note = notes.get(article_id)
-            queue = _queue(assessment is not None, initial, fulltext)
+            queue = _queue(assessment is not None, initial, fulltext, assessment[1] if assessment else None)
             words = revision = None
             if queue == "included" and fulltext.version_id:
                 revision, words = _version_words(connection, fulltext.version_id)

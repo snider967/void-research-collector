@@ -89,9 +89,10 @@ class PerformancePathsTest(unittest.TestCase):
             expected = {}
             for cid in ids:
                 article_id = article_ids[cid]
-                assessed = connection.execute("SELECT 1 FROM assessments WHERE article_id = ?", (article_id,)).fetchone()
+                assessed = connection.execute("SELECT automated_status FROM assessments WHERE article_id = ? "
+                                              "ORDER BY id DESC LIMIT 1", (article_id,)).fetchone()
                 expected[cid] = _queue(assessed is not None, effective(connection, article_id, "initial"),
-                                       effective(connection, article_id, "fulltext"))
+                                       effective(connection, article_id, "fulltext"), assessed and assessed[0])
         self.assertEqual({row.collection_id: row.queue for row in queue_rows(self.database)}, expected)
 
     def test_schema_7_adds_the_indexes(self):

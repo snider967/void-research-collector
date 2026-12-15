@@ -25,10 +25,10 @@ import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from .articles import MANUAL_ROUTE, ImportResult, import_manual_text, save_manual_url
+from .articles import MANUAL_ROUTE, ImportResult, save_manual_text, save_manual_url
 from .database import connect, utc_now
 from .permissions import OperationNotPermitted, find_route, require
-from .research.assessment import set_publication_date
+from .research.assessment import record_publication_date
 from .urls import InvalidUrl, normalize_url
 
 MAX_FILES = 50
@@ -54,6 +54,7 @@ class SavedPage:
     url: str | None = None
     title: str | None = None
     published: date | None = None
+    date_confirmed: bool = True  # False when the date came from a generic tag: saved as a hint
     byline: str | None = None
     text: str = ""
     problems: list[str] = field(default_factory=list)
@@ -282,9 +283,18 @@ def read_saved_page(filename: str, data: bytes, zone: tzinfo | None = None) -> S
     page.url = next((u for u in (archive_url, reader.canonical, meta.get("og:url"),
                                  saved_from.group(1) if saved_from else None) if u), None)
     page.title = _clean(meta.get("og:title") or ld.get("headline") or reader.h1 or reader.title)
-    page.published = next((d for d in (_parse_date(v, zone) for v in (
-        ld.get("datePublished"), meta.get("article:published_time"), meta.get("datepublished"), meta.get("date"),
-        reader.times[0] if reader.times else None)) if d), None)
+    # Article metadata gives a confirmed date; a generic "date" tag or the first <time> on the page is
+    # only a hint, which the researcher confirms when screening.
+    found = [(_parse_date(value, zone), confirmed) for value, confirmed in (
+        (ld.get("datePublished"), True), (meta.get("article:published_time"), True), (meta.get("datepublished"), True),
+        (meta.get("date"), False), (reader.times[0] if reader.times else None, False))]
+    page.published, page.date_confirmed = next(((d, c) for d, c in found if d), (None, True))
+    today = datetime.now(zone).date() if zone is not None else date.today()
+    if page.published and page.published > today:
+        page.problems.append(f"The page's date, {page.published.isoformat()}, is in the future, so it was not used.")
+        page.published = None
+    elif page.published and not page.date_confirmed:
+        page.problems.append("The date was guessed from the page; check it when screening.")
     page.byline = _clean(_author(ld.get("author")) or meta.get("author") or meta.get("article:author"))
     blocks = reader.blocks_in_article if len(" ".join(reader.blocks_in_article).split()) >= MIN_WORDS \
         else reader.blocks_anywhere
@@ -293,7 +303,7 @@ def read_saved_page(filename: str, data: bytes, zone: tzinfo | None = None) -> S
         page.problems.append("The page does not say which link it came from.")
     if not page.title:
         page.problems.append("No headline was found.")
-    if page.published is None:
+    if page.published is None and not any("in the future" in p for p in page.problems):
         page.problems.append("No publication date was found; you can add it when screening.")
     if page.words < MIN_WORDS:
         page.problems.append("Little or no article text was found. Save the page again once the whole article shows, and choose it again.")
@@ -371,19 +381,19 @@ def save_pages(database: Path, pages: list[SavedPage], complete: bool) -> list[S
         if not page.ready:
             continue
         now = utc_now()
+        # The link, text and date of one page are saved together or not at all.
         with closing(connect(database)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             link = save_manual_url(connection, page.source_slug, page.normalized_url, page.title, now)
-        if link.collection_id is None:
-            outcomes.append(SavedPageOutcome(page.filename, link))
-            continue
-        text = import_manual_text(database, link.collection_id, page.text, complete)
-        if page.published:
-            with closing(connect(database)) as connection:
-                current = connection.execute(
-                    "SELECT published_date FROM articles WHERE project_id = 1 AND collection_id = ?",
-                    (link.collection_id,)).fetchone()
-            if current and current[0] is None:  # never overwrite a date the researcher set
-                set_publication_date(database, link.collection_id, page.published, "extracted")
+            if link.collection_id is None:
+                outcomes.append(SavedPageOutcome(page.filename, link))
+                continue
+            text = save_manual_text(connection, link.collection_id, page.text, complete, now)
+            current = connection.execute(
+                "SELECT published_date FROM articles WHERE project_id = 1 AND collection_id = ?",
+                (link.collection_id,)).fetchone()
+            if page.published and current and current[0] is None:  # never overwrite a date the researcher set
+                record_publication_date(connection, link.collection_id, page.published,
+                                        "extracted" if page.date_confirmed else "hint", now)
         outcomes.append(SavedPageOutcome(page.filename, link, text))
     return outcomes

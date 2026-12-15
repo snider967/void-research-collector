@@ -267,7 +267,9 @@ class ScheduleTest(unittest.TestCase):
             result = run_pass(self.database, "manual")
         self.assertEqual(result.outcome, "failed")
         self.assertIsNotNone(result.finished_at)
-        self.assertIn("LookupError", result.summary)
+        # Review 2026-12-15: the summary is plain language; the class name goes to the error log only.
+        self.assertNotIn("LookupError", result.summary)
+        self.assertIn("error log", result.summary)
 
     def test_due_time_follows_the_clock_change(self):
         previous = os.environ.get("TZ")

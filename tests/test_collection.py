@@ -288,6 +288,8 @@ class JobTest(Base):
         job_id = self.new_job(key="job-2")
         result = run_step(self.database, job_id, Broken(), T0)
         self.assertEqual((result.outcome, result.job.error_class), ("failed", "internal"))
+        self.assertNotIn("KeyError", result.job.error_detail)
+        self.assertTrue(list((self.database.parent / "logs").glob("*")))
 
     def test_malformed_candidates_are_rejected_and_counted(self):
         pages = ((

@@ -121,6 +121,13 @@ class BackupTest(unittest.TestCase):
             delete_backup(self.database, list_backups(self.database)[0].name)
         self.assertIn("deleted", delete_backup(self.database, manual.name))
 
+    def test_when_the_app_is_opened_rarely_the_newest_daily_backups_are_still_kept(self):
+        # Review 2026-12-11 item 10: retention counts backups, not days. That is kept on purpose: it never keeps
+        # fewer than 14 days' worth, and when the app is opened every few days it keeps a longer span.
+        for step in reversed(range(14)):
+            create_backup(self.database, "daily", now=T0 - timedelta(days=5 * step))
+        self.assertEqual([b.kind for b in list_backups(self.database)].count("daily"), 14)
+
     def test_a_name_that_disagrees_with_the_manifest_is_treated_as_imported(self):
         daily = create_backup(self.database, "daily", now=T0)
         renamed = daily.path.with_name(daily.name.replace("-daily.zip", "-manual.zip"))

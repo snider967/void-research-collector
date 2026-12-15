@@ -68,13 +68,13 @@ class ReadSavedPageTest(PageTest):
         self.assertIn("Save the page again once the whole article shows", " ".join(empty.problems))
 
     def test_a_stated_time_gives_the_date_in_the_study_time_zone(self):
-        # Review 2026-12-15: 23:30 Atlantic on December 31 is 03:30 UTC on January 1.
-        pages, _ = read_uploads(self.database, [("late.html", html_page(published="2027-01-01T03:30:00Z"))])
-        self.assertEqual(pages[0].published.isoformat(), "2026-12-31")
-        pages, _ = read_uploads(self.database, [("local.html", html_page(published="2026-12-31T23:30:00-04:00"))])
-        self.assertEqual(pages[0].published.isoformat(), "2026-12-31")
-        pages, _ = read_uploads(self.database, [("day.html", html_page(published="2027-01-01"))])
-        self.assertEqual(pages[0].published.isoformat(), "2027-01-01")  # a date alone is kept as stated
+        # Review 2026-12-15: 23:30 Atlantic on December 31, 2024 is 03:30 UTC on January 1, 2025.
+        pages, _ = read_uploads(self.database, [("late.html", html_page(published="2025-01-01T03:30:00Z"))])
+        self.assertEqual(pages[0].published.isoformat(), "2024-12-31")
+        pages, _ = read_uploads(self.database, [("local.html", html_page(published="2024-12-31T23:30:00-04:00"))])
+        self.assertEqual(pages[0].published.isoformat(), "2024-12-31")
+        pages, _ = read_uploads(self.database, [("day.html", html_page(published="2025-01-01"))])
+        self.assertEqual(pages[0].published.isoformat(), "2025-01-01")  # a date alone is kept as stated
 
     def test_unreadable_files_are_refused(self):
         for name, data in (("notes.txt", b"hello"), ("x.webarchive", b"<?xml version='1.0'?><plist/>"),
@@ -167,6 +167,35 @@ class SavedPageImportTest(PageTest):
         save_pages(self.database, pages, False)
         self.assertEqual(self.sql("SELECT published_date, published_date_source FROM articles WHERE collection_id = ?",
                                   outcome.result.collection_id), [("2024-03-04", "researcher")])
+
+    def test_a_date_guessed_from_the_page_is_saved_as_a_hint(self):
+        # Review 2026-12-15: a generic date tag is a hint, never a confirmed date (TECH §5).
+        self.permit_text()
+        guessed = html_page(published="", extra='<p><time datetime="2024-03-05">March 5</time></p>')
+        pages, _ = read_uploads(self.database, [("one.html", guessed)])
+        self.assertEqual(pages[0].published.isoformat(), "2024-03-05")
+        self.assertTrue(any("check it" in problem for problem in pages[0].problems))
+        [outcome] = save_pages(self.database, pages, False)
+        self.assertEqual(self.sql("SELECT published_date, published_date_source FROM articles WHERE collection_id = ?",
+                                  outcome.result.collection_id), [("2024-03-05", "hint")])
+
+    def test_a_future_date_on_a_page_is_not_used(self):
+        pages, _ = read_uploads(self.database, [("one.html", html_page(published="2099-01-01T12:00:00Z"))])
+        self.assertIsNone(pages[0].published)
+        self.assertTrue(any("in the future" in problem for problem in pages[0].problems))
+
+    def test_a_page_is_saved_whole_or_not_at_all(self):
+        # Review 2026-12-11 item 11: link, text and date were three transactions, so a failure left part saved.
+        import sqlite3
+        from unittest.mock import patch
+
+        self.permit_text()
+        pages, _ = read_uploads(self.database, [("one.html", html_page())])
+        with patch("research_collector.research.assessment.refresh_group_of",
+                   side_effect=sqlite3.OperationalError("disk I/O error")), self.assertRaises(sqlite3.OperationalError):
+            save_pages(self.database, pages, True)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM articles WHERE source_slug = 'cbc'"), [(0,)])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM article_versions"), [(0,)])
 
     def test_cancel_stale_token_and_nothing_chosen(self):
         _, response = self.send([("one.html", html_page())])

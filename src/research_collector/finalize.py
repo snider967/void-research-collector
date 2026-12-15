@@ -33,7 +33,7 @@ from .research.assessment import latest_config, stale_articles
 from .research.screening import effective_all
 from .research.workspace import QUEUES
 
-PENDING = ("initial", "initial_deferred", "fulltext", "fulltext_deferred")
+PENDING = ("initial", "review", "initial_deferred", "fulltext", "fulltext_deferred")
 UNAVAILABLE = ("discovered", "metadata_available", "retrieval_pending", "retrieval_blocked", "retrieval_failed",
                "text_incomplete")
 

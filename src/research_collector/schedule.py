@@ -26,10 +26,11 @@ from .database import connect, utc_now
 from .errorlog import log_error
 
 DEFAULTS = {"schedule": "manual", "schedule_time": "09:00", "auto_backup": "on", "onboarding": "show",
-            **appearance.DEFAULTS}
+            "last_screen": "", **appearance.DEFAULTS}
 CHOICES = {"schedule": ("manual", "daily"), "auto_backup": ("on", "off"), "onboarding": ("show", "hide"),
            **appearance.CHOICES}
 TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+LAST_SCREEN = re.compile(r"(|[a-z_]{1,20}(:[A-Z]{2,5}-[0-9]{6})?)")  # the last Screen queue and article
 
 
 def settings(database: Path) -> dict[str, str]:
@@ -49,7 +50,8 @@ def set_setting(database: Path, key: str, value: str, now: datetime | None = Non
     """Save one setting. Returns False when the value was already set."""
     if key not in DEFAULTS:
         raise ValueError(f"unknown setting {key}")
-    if key in CHOICES and value not in CHOICES[key] or key == "schedule_time" and not TIME.fullmatch(value):
+    if key in CHOICES and value not in CHOICES[key] or key == "schedule_time" and not TIME.fullmatch(value) \
+            or key == "last_screen" and not LAST_SCREEN.fullmatch(value):
         raise ValueError(f"invalid value for {key}")
     if settings(database)[key] == value:
         return False
@@ -141,7 +143,8 @@ def run_pass(database: Path, trigger: str, due_at: datetime | None = None) -> Pa
             outcome = "complete"
         except Exception as error:  # the row must always be closed, or the pass shows as running forever
             log_error(database, error)
-            summary, outcome = f"The pass stopped: {type(error).__name__}. Saved work is unchanged.", "failed"
+            summary, outcome = ("The pass stopped because of an unexpected problem. Saved work is unchanged; "
+                                "the details are in the error log."), "failed"
         with closing(connect(database)) as connection, connection:
             connection.execute("UPDATE scheduled_passes SET finished_at = ?, outcome = ?, summary = ? WHERE id = ?",
                                (utc_now(), outcome, summary, pass_id))

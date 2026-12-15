@@ -256,7 +256,8 @@ class FoundationHandler(BaseHTTPRequestHandler):
         if path.path in pages:
             self.respond(HTTPStatus.OK, pages[path.path]())
         elif path.path == "/screen":
-            self.respond(HTTPStatus.OK, self.screen_page(queue or "initial"))
+            last = app_settings(self.server.database)["last_screen"].split(":")[0]
+            self.respond(HTTPStatus.OK, self.screen_page(queue or (last if last in QUEUES else "initial")))
         elif path.path == "/library":
             body = self.library_page(query)
             self.respond(HTTPStatus.OK, body) if body else self.respond(HTTPStatus.NOT_FOUND)
@@ -807,7 +808,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
             rows = queue_rows(self.server.database)
         except sqlite3.Error:
             rows = []
-        waiting = sum(1 for row in rows if row.queue in ("initial", "fulltext"))
+        waiting = sum(1 for row in rows if row.queue in ("initial", "review", "fulltext"))
         try:
             with closing(connect(self.server.database)) as connection:
                 pairs = connection.execute(
@@ -840,21 +841,27 @@ class FoundationHandler(BaseHTTPRequestHandler):
         count = lambda *queues: sum(1 for row in rows if row.queue in queues)
         stats = (
             ("Articles saved", len(rows), "Links and sample articles", "/collect"),
-            ("Initial screening", count("initial", "initial_deferred"),
+            ("Initial screening", count("initial", "review", "initial_deferred"),
              f"{count('to_check')} not checked yet" if count("to_check") else "Waiting for a decision",
              "/screen?queue=to_check" if count("to_check") and not count("initial") else "/screen?queue=initial"),
             ("Full-text screening", count("fulltext", "fulltext_deferred"), "Waiting for a decision", "/screen?queue=fulltext"),
             ("Included", count("included"), "With a research ID", "/screen?queue=included"),
-        )
-        cards = "".join(
-            f'<a class="stat" href="{href}"><div class="label">{escape(label)}</div><div class="value">{value}</div>'
-            f'<div class="hint">{escape(hint)}</div></a>'
-            for label, value, hint, href in stats
+            ("Excluded", count("excluded"), "At either stage", "/screen?queue=excluded"),
         )
         database = self.server.database
         values = app_settings(database)
         latest = latest_backup(database)
         with closing(connect(database)) as connection:
+            # Duplicates to resolve: possible pairs waiting, and groups with no representative chosen.
+            duplicates = connection.execute(
+                "SELECT (SELECT COUNT(*) FROM duplicate_candidates WHERE state = 'proposed') + (SELECT COUNT(*) "
+                "FROM duplicate_groups WHERE status = 'active' AND representative_article_id IS NULL)").fetchone()[0]
+            stats += (("Duplicates to resolve", duplicates, "Possible copies and groups to decide", "/duplicates"),)
+            cards = "".join(
+                f'<a class="stat" href="{href}"><div class="label">{escape(label)}</div><div class="value">{value}</div>'
+                f'<div class="hint">{escape(hint)}</div></a>'
+                for label, value, hint, href in stats
+            )
             texts = connection.execute(
                 "SELECT COUNT(*) FROM article_versions AS v JOIN articles AS a ON a.id = v.article_id "
                 "WHERE a.origin != 'foundation_demo'").fetchone()[0]
@@ -889,7 +896,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
         body = f"""{app_screens.notice_html(text)}{missed}<div class="banner"><strong>Publisher downloading is off.</strong> It stays off until the copyright librarian's
 guidance is recorded. You can save links you find yourself and practise with the sample source.</div>
 <div class="grid stats">{cards}</div>
-{onboarding}
+{self.continue_link(rows)}{onboarding}
 <p class="muted small">{backup_line} {last_pass} Schedule: {"daily at " + escape(values["schedule_time"]) if values["schedule"] == "daily" else "only when you choose"}.</p>
 <div class="grid two">
 <section aria-labelledby="start-title"><h2 id="start-title">What you can do now</h2>
@@ -900,7 +907,17 @@ guidance is recorded. You can save links you find yourself and practise with the
 </ul></section>
 {self.study_sources_card()}</div>
 <p class="muted small">The local database is ready. Publisher collection is disabled in this build.</p>"""
-        return self.shell("Overview", "overview", body, subtitle="Development build · Synthetic data only")
+        return self.shell("Overview", "overview", body, subtitle="Development build")
+
+    def continue_link(self, rows) -> str:
+        """The last article opened on Screen, if it still exists (UI §2 Home: continue last item)."""
+        queue, _, collection_id = app_settings(self.server.database)["last_screen"].partition(":")
+        row = next((r for r in rows if r.collection_id == collection_id), None)
+        if row is None or queue not in QUEUES:
+            return ""
+        return (f'<p class="card">Continue where you left off: <a href="{article_href(collection_id, queue)}">'
+                f'{escape(row.headline)}</a> <span class="muted small">({escape(collection_id)}, '
+                f'{escape(QUEUES[queue])})</span></p>')
 
     def collect_page(self) -> str:
         body = (self.manual_link_panel() + self.saved_pages_section() + self.bulk_links_section() + self.retrieval_section()
@@ -916,6 +933,7 @@ guidance is recorded. You can save links you find yourself and practise with the
                           subtitle="What each route may do, and how much of the study period it has searched.")
 
     def screen_page(self, queue: str) -> str:
+        set_setting(self.server.database, "last_screen", queue)
         body = queue_page_body(self.server.csrf_key, queue_rows(self.server.database), queue,
                                self.screen_state().pop("screen_notice", None))
         return self.shell("Screen", "screen", body, subtitle="Two stages: initial screening, then full text.")
@@ -926,6 +944,7 @@ guidance is recorded. You can save links you find yourself and practise with the
         except LookupError:
             return None
         queue = queue or view.queue
+        set_setting(self.server.database, "last_screen", f"{queue}:{collection_id}")
         order = queue_order(queue_rows(self.server.database), queue)
         position = previous_id = next_id = None
         if collection_id in order:
@@ -959,9 +978,15 @@ guidance is recorded. You can save links you find yourself and practise with the
         try:
             results = assess_all(self.server.database)
             report = detect_duplicates(self.server.database)
-        except (sqlite3.Error, RuntimeError) as error:
+        except RuntimeError as error:  # a criteria version that does not match this build: a plain message
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
                          f"<p>The articles could not be checked. {escape(str(error))}</p><p><a href='/screen'>Return</a></p>")
+            return
+        except sqlite3.Error as error:
+            log_error(self.server.database, error)
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                         "<p>The articles could not be checked, because the research database could not be read "
+                         "just now. The details are in the error log.</p><p><a href='/screen'>Return</a></p>")
             return
         new = sum(1 for r in results if r.created)
         message = f"Checked {len(results)} article{'' if len(results) == 1 else 's'}; {new} had new results."
@@ -1047,6 +1072,9 @@ guidance is recorded. You can save links you find yourself and practise with the
             assess_article(self.server.database, form["article"])
         except LookupError:
             self.respond(HTTPStatus.NOT_FOUND)
+            return
+        except ValueError as error:  # a future date
+            self.back_to_article(form, f"{error} Nothing was changed.")
             return
         except (sqlite3.Error, RuntimeError):
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE, "<p>The date was not saved.</p><p><a href='/screen'>Return</a></p>")

@@ -99,8 +99,8 @@ and its checksum compared.</p>
 <p class="muted small">Automatic daily backups are {"on" if auto_on else "off"} (change this in <a href="/settings#backups">Settings</a>).
 They run once a day while the app is open.</p></section>
 <section aria-labelledby="list-title"><h2 id="list-title">Your backups</h2>
-<p>Newest first. Backups you make stay until you delete them. Automatic ones are kept for 14 days, then one a week for
-8 weeks and one a month for a year.</p>{table}</section>
+<p>Newest first. Backups you make stay until you delete them. Automatic ones: the newest 14 daily backups are kept,
+then one a week for 8 weeks and one a month for a year. If the app is not opened every day, they reach further back.</p>{table}</section>
 <section aria-labelledby="where-title"><h2 id="where-title">Keep a copy somewhere else</h2>
 <p>These backups are on the same disk as your research, so they do not protect against losing or replacing the Mac.
 Download a backup and keep it on an external drive or in your university storage.</p>

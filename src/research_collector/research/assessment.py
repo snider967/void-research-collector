@@ -18,11 +18,12 @@ and never touches screening decisions.
 
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+from zoneinfo import ZoneInfo
 
 from ..articles import record_event
 from ..database import connect, utc_now
@@ -55,21 +56,40 @@ def set_publication_date(database: Path, collection_id: str, value: date | None,
     """Record the article's original publication date and where it came from."""
     if source not in ("researcher", "extracted", "hint"):
         raise ValueError("unknown date source")
-    now = utc_now()
     with closing(connect(database)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute(
-            "SELECT id FROM articles WHERE project_id = 1 AND collection_id = ?", (collection_id,)
-        ).fetchone()
-        if row is None:
-            raise LookupError("unknown collection ID")
-        text = value.isoformat() if value else None
-        connection.execute(
-            "UPDATE articles SET published_date = ?, published_date_source = ? WHERE id = ?",
-            (text, source if value else None, row[0]),
-        )
-        record_event(connection, row[0], "publication_date", None, None, f"{text or 'cleared'} ({source})", now)
-        refresh_group_of(connection, row[0], now)
+        record_publication_date(connection, collection_id, value, source, utc_now())
+
+
+def record_publication_date(
+    connection: sqlite3.Connection, collection_id: str, value: date | None, source: str, now: str,
+) -> None:
+    """set_publication_date inside the caller's transaction."""
+    if source not in ("researcher", "extracted", "hint"):
+        raise ValueError("unknown date source")
+    row = connection.execute(
+        "SELECT id FROM articles WHERE project_id = 1 AND collection_id = ?", (collection_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError("unknown collection ID")
+    if value and value > study_today(connection):
+        raise ValueError("A publication date cannot be in the future.")
+    text = value.isoformat() if value else None
+    connection.execute(
+        "UPDATE articles SET published_date = ?, published_date_source = ? WHERE id = ?",
+        (text, source if value else None, row[0]),
+    )
+    record_event(connection, row[0], "publication_date", None, None, f"{text or 'cleared'} ({source})", now)
+    refresh_group_of(connection, row[0], now)
+
+
+def study_today(connection: sqlite3.Connection) -> date:
+    """Today's date in the study's time zone (the computer's date if time zone data is missing)."""
+    zone = connection.execute("SELECT timezone FROM projects WHERE id = 1").fetchone()[0]
+    try:
+        return datetime.now(ZoneInfo(zone)).date()
+    except Exception:
+        return date.today()
 
 
 def _date_result(published: str | None, source: str | None, start: date, end: date) -> str:

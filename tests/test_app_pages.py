@@ -132,6 +132,17 @@ class SettingsPageTest(PageTest):
         self.assertFalse(same_local_day((now - timedelta(days=1)).isoformat(), now))
         self.assertFalse(same_local_day("not a time", now))
 
+    def test_a_database_error_while_checking_is_explained_in_plain_language(self):
+        # Review 2026-12-15: raw SQLite text was shown to the researcher.
+        import sqlite3
+
+        with patch("research_collector.web.assess_all", side_effect=sqlite3.OperationalError("disk I/O error")):
+            status, page = self.form("/screening/check")
+        self.assertEqual(status, HTTPStatus.SERVICE_UNAVAILABLE)
+        self.assertNotIn("disk I/O error", page)
+        self.assertIn("error log", page)
+        self.assertTrue(list((self.database.parent / "logs").glob("*")))
+
     def test_onboarding_steps_follow_the_data_and_can_be_hidden(self):
         page = self.page("/")
         self.assertIn("Getting started · 0 of 6 done", page)
@@ -379,6 +390,13 @@ class WordingTest(PageTest):
             for phrase in ("paste it on", "paste the article", "paste the text"):
                 self.assertNotIn(phrase, page, path)
 
+
+    def test_no_page_says_the_data_is_synthetic(self):
+        # Void enters real links and saved pages, so "Synthetic data only" is untrue (review, December 15).
+        for path in PAGES:
+            page = self.page(path)
+            self.assertNotIn("Synthetic data only", page, path)
+            self.assertIn("Development build", page, path)
 
 class AccessibilitySmokeTest(PageTest):
     def test_every_page_meets_the_basics(self):

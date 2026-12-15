@@ -3,7 +3,8 @@
 Nothing here writes to the database. Decisions go through screening.py.
 Queues follow the latest assessment and each stage's effective decision:
 - to_check: never assessed (run the checks first)
-- initial: assessed, no initial decision
+- initial: assessed, meets the automated checks, no initial decision
+- review: assessed, but needs review, is an automated mismatch or has no text yet; no initial decision
 - initial_deferred: initial decision is defer
 - fulltext: included at the initial stage, no full-text decision
 - fulltext_deferred: full-text decision is defer
@@ -21,6 +22,7 @@ from .screening import effective, effective_all
 
 QUEUES = {
     "initial": "Initial screening",
+    "review": "Needs review",
     "initial_deferred": "Initial screening, deferred",
     "fulltext": "Full-text screening",
     "fulltext_deferred": "Full-text screening, deferred",
@@ -89,7 +91,10 @@ class ArticleView:
     included_revision: int | None = None
 
 
-def _queue(assessed: bool, initial, fulltext) -> str:
+REVIEW_STATUSES = ("needs_review", "mismatch", "unresolved")
+
+
+def _queue(assessed: bool, initial, fulltext, status: str | None = None) -> str:
     if initial and initial.action == "exclude" or fulltext and fulltext.action == "exclude":
         return "excluded"
     if fulltext and fulltext.action == "include":
@@ -98,7 +103,9 @@ def _queue(assessed: bool, initial, fulltext) -> str:
         return "fulltext_deferred" if fulltext and fulltext.action == "defer" else "fulltext"
     if initial and initial.action == "defer":
         return "initial_deferred"
-    return "initial" if assessed else "to_check"
+    if not assessed:
+        return "to_check"
+    return "review" if status in REVIEW_STATUSES else "initial"
 
 
 def _latest_assessment(connection, article_id):
@@ -130,7 +137,7 @@ def queue_rows(database: Path) -> list[QueueRow]:
         initial, fulltext = decisions.get((article_id, "initial")), decisions.get((article_id, "fulltext"))
         rows.append(QueueRow(
             cid, outlet, headline or "", published, statuses.get(article_id),
-            _queue(article_id in statuses, initial, fulltext), research.get(article_id),
+            _queue(article_id in statuses, initial, fulltext, statuses.get(article_id)), research.get(article_id),
         ))
     return rows
 
@@ -205,7 +212,7 @@ def article_view(database: Path, collection_id: str) -> ArticleView:
                WHERE article_id = ? ORDER BY id DESC""",
             (article_id,),
         ).fetchall()
-        view.queue = _queue(assessment is not None, view.initial, view.fulltext)
+        view.queue = _queue(assessment is not None, view.initial, view.fulltext, assessment[2] if assessment else None)
         view.revisions = connection.execute(
             "SELECT revision, recorded_at, completeness, origin FROM article_versions WHERE article_id = ? ORDER BY revision",
             (article_id,),

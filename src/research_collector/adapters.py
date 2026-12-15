@@ -6,7 +6,10 @@ adapters are added only after their routes are authorized.
 
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Protocol
+
+from .errorlog import log_error
 
 
 @dataclass(frozen=True)
@@ -120,3 +123,9 @@ SAMPLE_TEXTS = {
 
 def sample_retrieval() -> SampleRetrieval:
     return SampleRetrieval(dict(SAMPLE_TEXTS))
+
+
+def unexpected(database: Path, error: Exception) -> AdapterError:
+    """An adapter defect, logged without content and described in plain language."""
+    log_error(database, error)
+    return AdapterError("internal", "An unexpected problem stopped this step. Nothing was lost; the details are in the error log.")

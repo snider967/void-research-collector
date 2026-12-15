@@ -39,6 +39,44 @@ class ScreeningScreenTest(ScreenTest):
         return self.form("/screening/decision", article=cid, queue=queue, stage=stage, action=action,
                          reason=reason, detail=detail)
 
+    def test_mismatches_and_unclear_articles_wait_in_a_separate_review_queue(self):
+        # Review 2026-12-15, UI §2 Screen: a separate review queue for unresolved extraction, ambiguity and mismatches.
+        from research_collector.finalize import final_checks
+        from research_collector.research.workspace import queue_rows
+
+        clear = self.article(headline="Clear invented story")
+        odd = self.article(headline="Odd invented story", published="2020-01-01")  # outside the study period
+        self.form("/screening/check")
+        queues = {row.collection_id: row.queue for row in queue_rows(self.database)}
+        self.assertEqual((queues[clear], queues[odd]), ("initial", "review"))
+        page = self.page("/screen?queue=review")
+        self.assertIn("Odd invented story", page)
+        self.assertNotIn("Clear invented story", page)
+        self.assertNotIn("Odd invented story", self.page("/screen?queue=initial"))
+        self.decide(clear, "initial", "include")
+        self.decide(clear, "fulltext", "include")
+        screening = {c.key: c for c in final_checks(self.database, today=date(2027, 1, 5))}["screening"]
+        self.assertFalse(screening.ok)  # the article in review is still waiting for a decision
+        self.decide(odd, "initial", "exclude", reason="outside_date_range")
+        self.assertEqual({row.collection_id: row.queue for row in queue_rows(self.database)}[odd], "excluded")
+
+    def test_overview_counts_and_continue_where_you_left_off(self):
+        # Review 2026-12-15, UI §2 Home and T09: excluded and duplicate counts, continue the last item.
+        first, second = self.article(headline="First invented story"), self.article(headline="Second invented story")
+        self.form("/screening/check")
+        self.decide(first, "initial", "exclude", reason="not_nb_focus")
+        page = self.page("/")
+        self.assertRegex(page, r'Excluded</div><div class="value">1<')
+        self.assertIn("Duplicates to resolve", page)
+        self.assertNotIn("Continue where you left off", page)
+        self.page(f"/screen/{second}?queue=initial")
+        page = self.page("/")
+        self.assertIn("Continue where you left off", page)
+        self.assertIn(f'href="/screen/{second}?queue=initial"', page)
+        # Screen without a queue reopens the last queue used.
+        self.page("/screen?queue=excluded")
+        self.assertIn('aria-current=page>Excluded', self.page("/screen"))
+
     def notice(self, response):
         location = response.split("Location: ")[1].split("\r\n")[0]
         page = self.page(location)
@@ -123,6 +161,10 @@ class ScreeningScreenTest(ScreenTest):
         self.assertIn("The original publication date is not confirmed.", self.page(f"/screen/{cid}"))
         _, response = self.form("/screening/date", article=cid, queue="", date="07/03/2024")
         self.assertIn("Nothing was changed", self.notice(response)[1])
+        # Review 2026-12-15: a future date is refused (TECH §3, T01).
+        _, response = self.form("/screening/date", article=cid, queue="", date="2099-01-01")
+        self.assertIn("cannot be in the future", self.notice(response)[1])
+        self.assertEqual(self.sql("SELECT published_date FROM articles WHERE collection_id = ?", cid), [(None,)])
         _, response = self.form("/screening/date", article=cid, queue="", date="2024-03-07")
         _, message, page = self.notice(response)
         self.assertIn("Publication date saved and the article was checked again.", message)
