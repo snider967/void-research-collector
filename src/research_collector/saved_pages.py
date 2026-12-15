@@ -16,13 +16,14 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, tzinfo
 from html.parser import HTMLParser
 import json
 from pathlib import Path
 import plistlib
 import re
 import sqlite3
+from zoneinfo import ZoneInfo
 
 from .articles import MANUAL_ROUTE, ImportResult, import_manual_text, save_manual_url
 from .database import connect, utc_now
@@ -201,14 +202,20 @@ def html_of(filename: str, data: bytes) -> tuple[str, str | None]:
     raise SavedPageError("The page's text could not be read.")
 
 
-def _parse_date(value: str | None) -> date | None:
+def _parse_date(value: str | None, zone: tzinfo | None = None) -> date | None:
+    """The day a stated time falls on in the study time zone. A date alone, or a
+    time with no offset, is kept as the page states it."""
     if not value:
         return None
     value = value.strip()
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).date()
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         pass
+    else:
+        if zone is not None and moment.tzinfo is not None:
+            moment = moment.astimezone(zone)
+        return moment.date()
     match = re.match(r"(\d{4})-(\d{2})-(\d{2})", value)
     if match:
         try:
@@ -259,7 +266,7 @@ def _clean(value) -> str | None:
     return value[:500] or None
 
 
-def read_saved_page(filename: str, data: bytes) -> SavedPage:
+def read_saved_page(filename: str, data: bytes, zone: tzinfo | None = None) -> SavedPage:
     """Read one saved page. Raises SavedPageError when the file is not a readable page."""
     markup, archive_url = html_of(filename, data)
     reader = _Reader()
@@ -275,9 +282,9 @@ def read_saved_page(filename: str, data: bytes) -> SavedPage:
     page.url = next((u for u in (archive_url, reader.canonical, meta.get("og:url"),
                                  saved_from.group(1) if saved_from else None) if u), None)
     page.title = _clean(meta.get("og:title") or ld.get("headline") or reader.h1 or reader.title)
-    page.published = (_parse_date(ld.get("datePublished")) or _parse_date(meta.get("article:published_time"))
-                      or _parse_date(meta.get("datepublished")) or _parse_date(meta.get("date"))
-                      or _parse_date(reader.times[0] if reader.times else None))
+    page.published = next((d for d in (_parse_date(v, zone) for v in (
+        ld.get("datePublished"), meta.get("article:published_time"), meta.get("datepublished"), meta.get("date"),
+        reader.times[0] if reader.times else None)) if d), None)
     page.byline = _clean(_author(ld.get("author")) or meta.get("author") or meta.get("article:author"))
     blocks = reader.blocks_in_article if len(" ".join(reader.blocks_in_article).split()) >= MIN_WORDS \
         else reader.blocks_anywhere
@@ -330,14 +337,24 @@ def read_uploads(database: Path, files: list[tuple[str, bytes]]) -> tuple[list[S
     if len(files) > MAX_FILES:
         raise SavedPageError(f"Choose at most {MAX_FILES} pages at a time.")
     pages, refused = [], []
+    zone = _study_zone(database)
     for filename, data in files:
         try:
-            pages.append(read_saved_page(filename, data))
+            pages.append(read_saved_page(filename, data, zone))
         except SavedPageError as error:
             refused.append(f"{filename[-200:] or 'A file'}: {error}")
     with closing(connect(database)) as connection:
         match_sources(connection, pages)
     return pages, refused
+
+
+def _study_zone(database: Path) -> tzinfo | None:
+    with closing(connect(database)) as connection:
+        name = connection.execute("SELECT timezone FROM projects WHERE id = 1").fetchone()[0]
+    try:
+        return ZoneInfo(name)
+    except Exception:  # no time zone data: keep each date as the page states it
+        return None
 
 
 @dataclass(frozen=True)

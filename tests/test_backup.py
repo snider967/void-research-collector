@@ -194,6 +194,38 @@ class UpgradeBackupTest(unittest.TestCase):
             [copy] = list_backups(path)
             self.assertEqual((copy.kind, copy.schema_version), ("pre_upgrade", 7))
 
+    def test_a_schema_8_database_keeps_its_checks_and_can_check_an_earlier_state_again(self):
+        from research_collector.research.assessment import assess_all
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "research.sqlite3"
+            initialize(path)
+            add_manual_url(path, "cbc", "https://www.cbc.ca/news/canada/new-brunswick/x-1.9", "Invented story")
+            assess_all(path)
+            with closing(sqlite3.connect(path)) as connection, connection:
+                before = connection.execute("SELECT * FROM assessments").fetchall()
+                # Put back the schema 8 table, with its one-check-per-inputs rule.
+                sql = connection.execute("SELECT sql FROM sqlite_master WHERE name = 'assessments'").fetchone()[0]
+                connection.execute(sql.replace('"assessments"', "assessments", 1)
+                                   .replace("CREATE TABLE assessments", "CREATE TABLE assessments_v8", 1)
+                                   .replace("evaluated_at TEXT NOT NULL",
+                                            "evaluated_at TEXT NOT NULL, UNIQUE (article_id, inputs_sha256)"))
+                connection.execute("PRAGMA foreign_keys = OFF")
+                connection.execute("INSERT INTO assessments_v8 SELECT * FROM assessments")
+                connection.execute("DROP TABLE assessments")
+                connection.execute("ALTER TABLE assessments_v8 RENAME TO assessments")
+                connection.execute("PRAGMA user_version = 8")
+            initialize(path)
+            with closing(connect(path)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+                self.assertEqual(connection.execute("SELECT * FROM assessments").fetchall(), before)
+                sql = connection.execute("SELECT sql FROM sqlite_master WHERE name = 'assessments'").fetchone()[0]
+                self.assertNotIn("UNIQUE", sql)
+                with self.assertRaises(sqlite3.IntegrityError), connection:
+                    connection.execute("DELETE FROM assessments")
+            [copy] = list_backups(path)
+            self.assertEqual((copy.kind, copy.schema_version), ("pre_upgrade", 8))
+
     def test_upgrade_makes_a_verified_copy_first_and_it_can_roll_back(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "research.sqlite3"

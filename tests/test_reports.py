@@ -164,6 +164,35 @@ class ReportTest(unittest.TestCase):
         assess_all(self.database)
         self.assertTrue(checked().ok)
 
+    def test_a_check_clears_when_an_article_goes_back_to_an_earlier_state(self):
+        # Review 2026-12-15: a check matching an older state was reused, not made current,
+        # so the article stayed "changed since checked" for ever.
+        cid = self.article("cbc", include=False)
+        checked = lambda: {c.key: c for c in final_checks(self.database, today=date(2027, 1, 5))}["checked"]
+        set_publication_date(self.database, cid, date(2024, 6, 1))
+        assess_all(self.database)
+        self.assertTrue(checked().ok)
+        set_publication_date(self.database, cid, date(2024, 5, 1))  # the date it was first checked with
+        self.assertFalse(checked().ok)
+        assess_all(self.database)
+        self.assertTrue(checked().ok)
+
+    def test_a_duplicate_group_without_a_representative_blocks_finalizing(self):
+        # Review 2026-12-15: a group whose dates tie has no representative and must not pass.
+        from research_collector.research.duplicates import detect_duplicates, set_representative
+
+        first = self.article("cbc", include=False)
+        second = self.article("ctv", include=False)
+        for cid in (first, second):
+            set_publication_date(self.database, cid, date(2024, 5, 1))
+        assess_all(self.database)
+        self.assertEqual(len(detect_duplicates(self.database).needs_decision), 1)
+        duplicates = lambda: {c.key: c for c in final_checks(self.database, today=date(2027, 1, 5))}["duplicates"]
+        self.assertFalse(duplicates().ok)
+        self.assertIn("representative", duplicates().detail)
+        set_representative(self.database, first)
+        self.assertTrue(duplicates().ok)
+
     def test_preliminary_snapshot_any_time_and_corpus_export_obeys_permissions(self):
         self.article("cbc")  # text kept, export not permitted
         self.article("ctv")  # text kept and export permitted

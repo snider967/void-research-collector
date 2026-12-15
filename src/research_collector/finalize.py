@@ -69,6 +69,9 @@ def final_checks(database: Path, today: date | None = None, now: datetime | None
                WHERE s.kind = 'publisher' AND j.state IN ('queued', 'running', 'paused', 'retry_wait')""").fetchone()[0]
         proposed = connection.execute(
             "SELECT COUNT(*) FROM duplicate_candidates WHERE state = 'proposed'").fetchone()[0]
+        unchosen = connection.execute(
+            "SELECT COUNT(*) FROM duplicate_groups WHERE status = 'active' AND representative_article_id IS NULL"
+        ).fetchone()[0]
         unavailable = connection.execute(
             f"""SELECT COUNT(*) FROM articles AS a JOIN sources AS s ON s.slug = a.source_slug
                 WHERE a.project_id = 1 AND s.kind = 'publisher' AND a.origin != 'foundation_demo'
@@ -93,9 +96,11 @@ def final_checks(database: Path, today: date | None = None, now: datetime | None
     totals = current_totals(database, log)
     duplicate_problems = [p for p in totals.problems if "duplicate" in p.lower()]
     checks.append(Check(
-        "duplicates", "Duplicate copies are resolved", proposed == 0 and not duplicate_problems,
+        "duplicates", "Duplicate copies are resolved", proposed == 0 and unchosen == 0 and not duplicate_problems,
         " ".join(([f"{proposed} possible duplicate pair(s) are waiting for a decision."] if proposed else [])
-                 + duplicate_problems) or "No duplicate pairs are waiting, and each group has at most one included copy.",
+                 + ([f"{unchosen} duplicate group(s) need a representative chosen."] if unchosen else [])
+                 + duplicate_problems)
+        or "No duplicate pairs are waiting, each group has a representative, and each has at most one included copy.",
         True, "/duplicates"))
     checks.append(Check(
         "unavailable", "Unavailable articles have been reviewed", unavailable == 0,

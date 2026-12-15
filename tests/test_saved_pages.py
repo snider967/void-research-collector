@@ -67,6 +67,15 @@ class ReadSavedPageTest(PageTest):
         self.assertFalse(empty.ready)
         self.assertIn("Save the page again once the whole article shows", " ".join(empty.problems))
 
+    def test_a_stated_time_gives_the_date_in_the_study_time_zone(self):
+        # Review 2026-12-15: 23:30 Atlantic on December 31 is 03:30 UTC on January 1.
+        pages, _ = read_uploads(self.database, [("late.html", html_page(published="2027-01-01T03:30:00Z"))])
+        self.assertEqual(pages[0].published.isoformat(), "2026-12-31")
+        pages, _ = read_uploads(self.database, [("local.html", html_page(published="2026-12-31T23:30:00-04:00"))])
+        self.assertEqual(pages[0].published.isoformat(), "2026-12-31")
+        pages, _ = read_uploads(self.database, [("day.html", html_page(published="2027-01-01"))])
+        self.assertEqual(pages[0].published.isoformat(), "2027-01-01")  # a date alone is kept as stated
+
     def test_unreadable_files_are_refused(self):
         for name, data in (("notes.txt", b"hello"), ("x.webarchive", b"<?xml version='1.0'?><plist/>"),
                            ("y.webarchive", b"bplist00 broken")):

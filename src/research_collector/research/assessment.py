@@ -208,11 +208,14 @@ def _assess(connection, collection_id, row, now, config=None) -> AssessmentSumma
     version_id, completeness, digest = version if version else (None, None, None)
     algorithms = "+".join(settings[k] for k in ("matching_version", "language_version", "word_count_version"))
     inputs = _inputs(config_id, settings, digest, completeness, headline, published, date_source)
+    # Only the latest check is reused: an older one with the same inputs is out of
+    # date once anything changed after it, so the article is checked again.
     existing = connection.execute(
-        "SELECT id, automated_status, reasons_json FROM assessments WHERE article_id = ? AND inputs_sha256 = ?",
-        (article_id, inputs),
+        """SELECT id, automated_status, reasons_json, inputs_sha256 FROM assessments
+           WHERE article_id = ? ORDER BY id DESC LIMIT 1""",
+        (article_id,),
     ).fetchone()
-    if existing:
+    if existing and existing[3] == inputs:
         return AssessmentSummary(collection_id, existing[0], existing[1], json.loads(existing[2]), False)
 
     body = connection.execute(

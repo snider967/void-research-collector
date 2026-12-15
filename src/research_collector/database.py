@@ -7,7 +7,7 @@ import sqlite3
 
 from . import __version__
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -330,7 +330,7 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                 if version == SCHEMA_VERSION:
                     _record_app_version(connection)
                     return
-                if version not in (0, 1, 2, 3, 4, 5, 6, 7):
+                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
                 if version == 0:
                     install_foundation(connection)
@@ -347,7 +347,9 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                     upgrade_to_v6(connection)
                 if version <= 6:
                     upgrade_to_v7(connection)
-                upgrade_to_v8(connection)
+                if version <= 7:
+                    upgrade_to_v8(connection)
+                upgrade_to_v9(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -768,4 +770,43 @@ SCHEMA_V8 = (
 
 def upgrade_to_v8(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA_V8:
+        connection.execute(statement)
+
+
+# Schema 9 rebuilds assessments without its one-check-per-inputs rule. An
+# article that goes back to an earlier state (a date cleared, an earlier text
+# saved again) gets a new check, so its latest check is always its current one.
+# Rows and ids are kept, so keyword matches still point at their checks.
+SCHEMA_V9 = (
+    f"""CREATE TABLE assessments_v9 (
+        id INTEGER PRIMARY KEY,
+        article_id INTEGER NOT NULL REFERENCES articles(id),
+        version_id INTEGER REFERENCES article_versions(id),
+        config_id INTEGER NOT NULL REFERENCES config_versions(id),
+        algorithms TEXT NOT NULL,
+        inputs_sha256 TEXT NOT NULL CHECK (length(inputs_sha256) = 64),
+        date_result TEXT NOT NULL CHECK (date_result IN ('in_period', 'out_of_period', 'unknown')),
+        language_result TEXT NOT NULL CHECK (language_result IN ('english', 'not_english', 'uncertain', 'no_text')),
+        content_result TEXT NOT NULL CHECK (content_result IN ('complete', 'incomplete', 'no_text')),
+        gender_result TEXT NOT NULL CHECK (gender_result IN ('met', 'review', 'not_met')),
+        education_result TEXT NOT NULL CHECK (education_result IN ('met', 'review', 'not_met')),
+        automated_status TEXT NOT NULL CHECK (automated_status IN {_in(ASSESSMENT_STATUSES)}),
+        reasons_json TEXT NOT NULL,
+        language_json TEXT NOT NULL,
+        geography_json TEXT NOT NULL,
+        word_count INTEGER CHECK (word_count IS NULL OR word_count >= 0),
+        evaluated_at TEXT NOT NULL
+    )""",
+    """INSERT INTO assessments_v9 SELECT id, article_id, version_id, config_id, algorithms, inputs_sha256,
+           date_result, language_result, content_result, gender_result, education_result, automated_status,
+           reasons_json, language_json, geography_json, word_count, evaluated_at FROM assessments""",
+    "DROP TABLE assessments",
+    "ALTER TABLE assessments_v9 RENAME TO assessments",
+    *_append_only("assessments"),
+    "CREATE INDEX assessments_article ON assessments (article_id, id)",
+)
+
+
+def upgrade_to_v9(connection: sqlite3.Connection) -> None:
+    for statement in SCHEMA_V9:
         connection.execute(statement)
