@@ -49,6 +49,7 @@ from . import app_screens
 from .backup import (
     BackupError, backups_dir, latest_backup, create_backup, delete_backup, find_backup, list_backups, read_backup, restore_backup,
 )
+from .diagnostics import diagnostics_text
 from .finalize import (FinalizeError, corpus_export, create_snapshot, final_checks, snapshot, snapshot_docx,
                        snapshot_log_csv, snapshot_log_xlsx, snapshots)
 from .appearance import CHOICES as APPEARANCE_CHOICES, DEFAULTS as APPEARANCE_DEFAULTS, duplicate_highlights
@@ -90,7 +91,7 @@ REPORT_FILES = {
 # Each page and the query fields it accepts. Anything else is "not found".
 PAGE_QUERIES = {
     "/": set(), "/collect": set(), "/reference": set(), "/sources": set(), "/backups": set(), "/settings": set(),
-    "/help": set(), "/duplicates": set(), "/reports": set(), "/screen": {"queue"},
+    "/help": {"q"}, "/help/diagnostics": set(), "/duplicates": set(), "/reports": set(), "/screen": {"queue"},
     "/library": {"q", "outlet", "year", "state", "term", "page"}, "/backups/restore": {"name"},
     "/backups/delete": {"name"},
 }
@@ -249,12 +250,17 @@ class FoundationHandler(BaseHTTPRequestHandler):
         pages = {
             "/": self.overview_page, "/collect": self.collect_page, "/reference": self.reference_page,
             "/sources": self.sources_page, "/backups": self.backups_page, "/settings": self.settings_page,
-            "/help": self.help_page, "/duplicates": self.duplicates_page, "/reports": self.reports_page,
+            "/duplicates": self.duplicates_page, "/reports": self.reports_page,
         }
         backup_file = BACKUP_FILE.fullmatch(path.path)
         snapshot_file = SNAPSHOT_FILE.fullmatch(path.path)
         if path.path in pages:
             self.respond(HTTPStatus.OK, pages[path.path]())
+        elif path.path == "/help":
+            self.respond(HTTPStatus.OK, self.help_page(query.get("q", "")[:200]))
+        elif path.path == "/help/diagnostics":
+            self.respond(HTTPStatus.OK, self.shell("Diagnostics", "help", app_screens.diagnostics_body(
+                diagnostics_text(self.server.database)), subtitle="What the report holds, before you download it."))
         elif path.path == "/screen":
             last = app_settings(self.server.database)["last_screen"].split(":")[0]
             self.respond(HTTPStatus.OK, self.screen_page(queue or (last if last in QUEUES else "initial")))
@@ -284,6 +290,9 @@ class FoundationHandler(BaseHTTPRequestHandler):
             maker = {"/reports/research-log.csv": log_csv, "/reports/research-log.xlsx": log_xlsx,
                      "/reports/outlet-table.docx": current_docx}[path.path]
             self.download(maker(self.server.database), content_type, filename)
+        elif path.path == "/help/diagnostics.txt" and not path.query:
+            self.download(diagnostics_text(self.server.database).encode("utf-8"), "text/plain; charset=utf-8",
+                          "research-collector-diagnostics.txt")
         elif snapshot_file and not path.query:
             self.snapshot_download(int(snapshot_file.group(1)), snapshot_file.group(2))
         elif backup_file and not path.query:
@@ -1302,8 +1311,8 @@ guidance is recorded. You can save links you find yourself and practise with the
 
     # Help, library, compare -------------------------------------------------
 
-    def help_page(self) -> str:
-        return self.shell("Help", "help", app_screens.help_body(), subtitle="How Research Collector works, and what to do if something goes wrong.")
+    def help_page(self, query: str = "") -> str:
+        return self.shell("Help", "help", app_screens.help_body(query), subtitle="How Research Collector works, and what to do if something goes wrong.")
 
     def library_page(self, query: dict[str, str]) -> str | None:
         database = self.server.database

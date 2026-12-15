@@ -23,7 +23,7 @@ from test_screens import COOKIE, ScreenTest
 from test_screening_screens import BOTH, FILLER
 
 PAGES = ("/", "/collect", "/screen", "/duplicates", "/library", "/reports", "/reference", "/sources", "/backups",
-         "/settings", "/help")
+         "/settings", "/help", "/help/diagnostics")
 
 
 class PageTest(ScreenTest):
@@ -303,6 +303,37 @@ class ReportsPageTest(PageTest):
         _, response = self.request("GET", "/reports/outlet-table.docx", headers={"Cookie": COOKIE})
         # The in-memory test client decodes text; check the payload starts as a ZIP.
         self.assertIn("PK", response.split("\r\n\r\n", 1)[1][:4])
+
+
+class HelpPageTest(PageTest):
+    # Review 2026-12-15, F17 and UI §2: help search, and a diagnostics report with research content left out.
+    def test_help_search_shows_only_matching_sections(self):
+        page = self.page("/help?q=dark+mode")
+        self.assertIn("Colours and dark mode", page)
+        self.assertNotIn("Keyboard shortcuts</h2>", page)
+        self.assertIn("1 section matches", page)
+        self.assertIn('value="dark mode"', page)  # the search keeps what was typed
+        self.assertIn("No help section mentions", self.page("/help?q=zzqq"))
+        self.assertIn("Keyboard shortcuts</h2>", self.page("/help"))
+        self.assertNotIn("<script", self.page("/help?q=%3Cscript%3E"))
+
+    def test_diagnostics_preview_and_download_leave_out_research_content(self):
+        cid = self.article(headline="Secret invented headline")
+        with closing(connect(self.database)) as connection, connection:
+            connection.execute("INSERT INTO screening_notes (article_id, note, recorded_at) "
+                               "SELECT id, 'Secret invented note', ? FROM articles WHERE collection_id = ?",
+                               (utc_now(), cid))
+        page = self.page("/help/diagnostics")
+        self.assertIn("Nothing is sent", page)
+        self.assertIn("Schema", page)
+        self.assertIn("articles: 1", page)
+        status, response = self.get("/help/diagnostics.txt")
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("research-collector-diagnostics", response)
+        for text in (page, response):
+            for secret in ("Secret invented", "examples.invalid", str(self.database.parent)):
+                self.assertNotIn(secret, text)
+        self.assertIn('href="/help/diagnostics"', self.page("/help"))
 
 
 class ErrorPageTest(PageTest):

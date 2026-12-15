@@ -6,7 +6,8 @@ Rendering only. Every value from the researcher or the database is escaped.
 from __future__ import annotations
 
 from datetime import datetime
-from html import escape
+from html import escape, unescape
+import re
 from urllib.parse import quote, urlencode
 
 from . import __version__, appearance
@@ -307,7 +308,8 @@ icon in the Dock, or choose Quit in the sidebar (or Quit from its Dock icon) to 
 <li><strong>You made a mistake.</strong> Use Undo on the article page. For bigger problems, restore a backup on the
 <a href="/backups">Backups</a> page; your current data is saved first.</li>
 <li><strong>An error page appears.</strong> Your saved work is safe: changes are only saved when they finish. Go back and
-try again. If it keeps happening, note the time and what you did, and tell Vivian.</li>
+try again. If it keeps happening, note the time and what you did, and tell Vivian. You can also download a
+<a href="/help/diagnostics">diagnostics report</a> for her; it leaves out your articles, notes and links.</li>
 <li><strong>The disk is full.</strong> Free some space, then make a backup.</li>
 </ul></section>
 <section aria-labelledby="h-limits"><h2 id="h-limits">Known limits of this version</h2>
@@ -317,8 +319,30 @@ try again. If it keeps happening, note the time and what you did, and tell Vivia
 """
 
 
-def help_body() -> str:
-    return f"<div class='help'>{HELP}<p class='muted small'>Research Collector version {escape(__version__)}.</p></div>"
+def help_body(query: str = "") -> str:
+    """The Help page, or only the sections that mention every word searched for."""
+    sections = ["<section" + part for part in HELP.split("<section")[1:]]
+    words = query.casefold().split()
+    shown = [s for s in sections if all(w in unescape(re.sub(r"<[^>]+>", " ", s)).casefold() for w in words)]
+    form = (f'<form action="/help" method="get" role="search" class="row" style="align-items:end">'
+            f'<p><label for="help-q">Search help</label><input id="help-q" name="q" value="{escape(query)}"></p>'
+            f'<p><button type="submit">Search</button></p></form>')
+    if words and not shown:
+        result = f"<p role='status'>No help section mentions “{escape(query)}”. <a href='/help'>Show all help</a>.</p>"
+    elif words:
+        result = (f"<p role='status'>{len(shown)} section{' matches' if len(shown) == 1 else 's match'} "
+                  f"“{escape(query)}”. <a href='/help'>Show all help</a>.</p>")
+    else:
+        result = ""
+    return (f"<div class='help'>{form}{result}{''.join(shown)}"
+            f"<p class='muted small'>Research Collector version {escape(__version__)}.</p></div>")
+
+
+def diagnostics_body(text: str) -> str:
+    return f"""<p>This is everything in the diagnostics report. Nothing is sent: download it, read it, and pass it to
+Vivian only if you want to. It leaves out your articles, headlines, links, text, notes and folder names.</p>
+<p><a class="button" href="/help/diagnostics.txt">Download the report</a> <a href="/help">Back to Help</a></p>
+<pre class="card" style="white-space:pre-wrap">{escape(text)}</pre>"""
 
 
 # Reports -------------------------------------------------------------------
