@@ -8,7 +8,7 @@ that always say what they did and how to undo them.
 from html import escape
 from urllib.parse import quote
 
-from .layout import badge, hidden
+from .layout import badge, hidden, notice_html
 from .research.criteria import GROUP_LABELS
 from .research.screening import REASON_LABELS, STAGE_LABELS
 from .research.workspace import QUEUES, STATUS_LABELS, ArticleView, QueueRow
@@ -40,10 +40,6 @@ def status_badge(status: str | None) -> str:
     if status is None:
         return badge("Not checked")
     return badge(STATUS_LABELS[status], STATUS_TONES[status])
-
-
-def _notice(text: str | None) -> str:
-    return f"<p role='status'>{escape(text)}</p>" if text else ""
 
 
 def queue_page_body(csrf: str, rows: list[QueueRow], queue: str, notice: str | None) -> str:
@@ -82,7 +78,7 @@ def queue_page_body(csrf: str, rows: list[QueueRow], queue: str, notice: str | N
 <div><strong>Check articles</strong><br><span class="muted small">Looks for keywords, the date, the language and duplicate copies.
 It never makes a decision for you.{f" {unchecked} not checked yet." if unchecked else ""}</span></div>
 <div style="flex:0 0 auto"><button type="submit"{' class="secondary"' if not unchecked else ""}>Check articles</button></div></form>"""
-    return f"""{_notice(notice)}<section aria-label="Automated checks">{check}</section>
+    return f"""{notice_html(notice)}<section aria-label="Automated checks">{check}</section>
 <section aria-labelledby="queue-title"><h2 id="queue-title">{escape(QUEUES[queue])}</h2>
 <p>{escape(QUEUE_HINTS[queue])}</p>
 <nav class="segmented" aria-label="Queues">{tabs}</nav>{table}</section>"""
@@ -275,8 +271,8 @@ def article_page_body(
         newer = (f"<p role='alert'>This article was included using revision {view.included_revision}, but revision "
                  f"{view.version_revision} was saved later. The study keeps counting revision {view.included_revision}. "
                  f"<a href='{_compare_href(view, queue)}'>Compare the revisions</a>, and screen it again if the change matters.</p>")
-    notice_html = _notice(notice) + newer
-    return f"""{notice_html}<div class="card pager" style="padding:12px 16px">{"".join(pager_parts)}</div>
+    notice_block = notice_html(notice) + newer
+    return f"""{notice_block}<div class="card pager" style="padding:12px 16px">{"".join(pager_parts)}</div>
 <div class="split"><article class="reader" aria-labelledby="headline"><h2 id="headline">{headline}</h2>
 <div class="meta">{escape(view.outlet)} · {escape(view.published or "Date not entered")}{" · " + original if original else ""}</div>
 {reader_body}</article>

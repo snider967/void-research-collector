@@ -62,6 +62,9 @@ class LogRow:
     gender_terms: str
     education_terms: str
     note: str
+    author: str = ""
+    discovery_runs: str = ""
+    retrieval_problem: str = ""
 
 
 LOG_HEADER = [
@@ -69,6 +72,7 @@ LOG_HEADER = [
     "Date source", "First saved (UTC)", "Text", "Automated check", "Initial decision", "Initial reason",
     "Full-text decision", "Full-text reason", "Current status", "Duplicate group", "Represents group",
     "Counted revision", "Counted words", "Queer and gender-related terms", "Education terms", "Note",
+    "Author", "Discovery runs", "Retrieval problem",
 ]
 
 
@@ -102,10 +106,16 @@ def research_log(database: Path) -> list[LogRow]:
             """SELECT n.article_id, n.note FROM screening_notes AS n
                JOIN (SELECT article_id, MAX(id) AS id FROM screening_notes GROUP BY article_id) AS latest
                  ON latest.id = n.id""")}
+        runs: dict[int, list[str]] = {}
+        for article_id, run_id in connection.execute(
+                "SELECT DISTINCT article_id, run_id FROM discovery_records WHERE article_id IS NOT NULL "
+                "ORDER BY article_id, run_id"):
+            runs.setdefault(article_id, []).append(str(run_id))
         for (article_id, cid, slug, kind, outlet, headline, url, published, date_source, first_seen,
-             state) in connection.execute(
+             state, byline, problem) in connection.execute(
             """SELECT a.id, a.collection_id, a.source_slug, s.kind, s.display_name, a.headline, a.canonical_url,
-                      a.published_date, a.published_date_source, a.first_seen_at, a.retrieval_state
+                      a.published_date, a.published_date_source, a.first_seen_at, a.retrieval_state, a.byline,
+                      a.retrieval_detail
                FROM articles AS a JOIN sources AS s ON s.slug = a.source_slug
                WHERE a.project_id = 1 AND a.origin != 'foundation_demo' ORDER BY a.id"""
         ).fetchall():
@@ -132,6 +142,7 @@ def research_log(database: Path) -> list[LogRow]:
                 str(group[0]) if group else "", ("Yes" if group[1] == article_id else "No") if group else "",
                 str(revision or ""), words, "; ".join(sorted(terms["gender"])),
                 "; ".join(sorted(terms["education"])), note[0] if note else "",
+                byline or "", "; ".join(runs.get(article_id, ())), problem or "",
             ))
     return rows
 
@@ -150,7 +161,7 @@ def _cells(row: LogRow) -> list:
             row.published, row.date_source, row.first_seen, row.retrieval_state.replace("_", " "), row.automated,
             row.initial, row.initial_reason, row.fulltext, row.fulltext_reason, row.status, row.duplicate_group,
             row.representative, row.included_revision, row.words if row.words is not None else "", row.gender_terms,
-            row.education_terms, row.note]
+            row.education_terms, row.note, row.author, row.discovery_runs, row.retrieval_problem]
 
 
 @dataclass
@@ -230,7 +241,7 @@ def log_xlsx(database: Path) -> bytes:
     log = research_log(database)
     totals = current_totals(database, log)
     created = stamp()
-    widths = [14, 12, 14, 10, 48, 40, 12, 12, 20, 16, 26, 14, 30, 14, 30, 22, 10, 10, 10, 10, 30, 30, 40]
+    widths = [14, 12, 14, 10, 48, 40, 12, 12, 20, 16, 26, 14, 30, 14, 30, 22, 10, 10, 10, 10, 30, 30, 40, 24, 14, 40]
     articles = [LOG_HEADER] + [_cells(row) for row in log]
     included = [LOG_HEADER] + [_cells(row) for row in log if row.status == QUEUES["included"]]
     excluded = [LOG_HEADER] + [_cells(row) for row in log if row.status == QUEUES["excluded"]]

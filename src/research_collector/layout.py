@@ -229,6 +229,10 @@ label.choice:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 1px 
 """
 
 
+def notice_html(text: str | None, alert: bool = False) -> str:
+    return f"<p role='{'alert' if alert else 'status'}'>{escape(text)}</p>" if text else ""
+
+
 def hidden(name: str, value: object) -> str:
     return f'<input type="hidden" name="{name}" value="{escape(str(value))}">'
 

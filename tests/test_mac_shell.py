@@ -93,8 +93,15 @@ class MacShellTest(unittest.TestCase):
         def broken():
             raise OSError("no browser")
 
-        self.assertTrue(mac_shell.run(server, broken, tk_module=tk))
-        self.assertTrue(server.stopping.is_set())
+        with TemporaryDirectory() as directory:
+            server.database = Path(directory) / "research.sqlite3"
+            self.assertTrue(mac_shell.run(server, broken, tk_module=tk))
+            self.assertTrue(server.stopping.is_set())
+            for _ in range(50):  # the open runs on its own thread
+                if (Path(directory) / "logs" / "errors.log").exists():
+                    break
+                time.sleep(0.02)
+            self.assertIn("OSError", (Path(directory) / "logs" / "errors.log").read_text())  # review 2026-12-15
 
     def test_without_tk_the_caller_serves_plainly(self):
         class NoTk:

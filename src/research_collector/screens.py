@@ -9,14 +9,11 @@ from dataclasses import dataclass, field
 from html import escape
 
 from .coverage import SensitivityRow
+from .layout import hidden
 from .link_import import SAVED_LABELS, STATUS_LABELS, LinkOutcome, count_by_status
 from .reference import ReferenceLoad
 
 PREVIEW_ROWS_SHOWN = 300
-
-
-def _hidden(name: str, value: object) -> str:
-    return f'<input type="hidden" name="{name}" value="{escape(str(value))}">'
 
 
 def _notice(text: str | None) -> str:
@@ -73,7 +70,7 @@ def bulk_links_panel(
         body += f"""<h3>Check before saving: {escape(preview.origin)}</h3>
 <p>Nothing has been saved yet.{" Lines that need fixing will be skipped. You can fix them and add them later." if counts["problem"] else ""}</p>
 {_summary(counts, STATUS_LABELS)}
-<form action="/links/confirm" method="post">{_hidden("csrf", csrf)}{_hidden("token", preview.token)}
+<form action="/links/confirm" method="post">{hidden("csrf", csrf)}{hidden("token", preview.token)}
 {save_button}<button type="submit" name="action" value="discard" class="secondary">Cancel, save nothing</button></form>
 {_outcome_table(preview.outcomes, STATUS_LABELS, "What saving will do, line by line (lines that need fixing are listed first)")}"""
     elif saved is not None:
@@ -82,12 +79,12 @@ def bulk_links_panel(
     body += f"""<h3>Add links from a file</h3>
 <p>Use a CSV file whose first row has the columns <code>outlet</code>, <code>url</code> and, if you like,
 <code>title</code>. The reference list template also works. You will see a check of every line before anything is saved.</p>
-<form action="/links/preview" method="post" enctype="multipart/form-data">{_hidden("csrf", csrf)}
-{_hidden("source", "")}{_hidden("links", "")}
+<form action="/links/preview" method="post" enctype="multipart/form-data">{hidden("csrf", csrf)}
+{hidden("source", "")}{hidden("links", "")}
 <p><label for="links-file">CSV file</label><br><input id="links-file" name="file" type="file" accept=".csv,text/csv" required></p>
 <button type="submit">Check file</button></form>
 <h3>Paste several links</h3>
-<form action="/links/preview" method="post" enctype="multipart/form-data">{_hidden("csrf", csrf)}
+<form action="/links/preview" method="post" enctype="multipart/form-data">{hidden("csrf", csrf)}
 <p><label for="paste-source">Source</label><br><select id="paste-source" name="source">{options}</select></p>
 <p><label for="paste-links">Links, one per line</label><br>
 <textarea id="paste-links" name="links" rows="6" cols="60" required></textarea></p>
@@ -150,15 +147,15 @@ def saved_pages_panel(csrf: str, preview: PagePreview | None, saved: list | None
             "import them again once Void has recorded the decision.</p>" if len(with_text) < len(ready) else "")
         save = ""
         if ready:
-            save = (f"""<form action="/pages/confirm" method="post">{_hidden("csrf", csrf)}{_hidden("token", preview.token)}
+            save = (f"""<form action="/pages/confirm" method="post">{hidden("csrf", csrf)}{hidden("token", preview.token)}
 <fieldset class="choices"><legend>Did the text come through in full?</legend>
 <label class="choice"><input type="radio" name="complete" value="yes"> Yes, I checked the start and end against each page</label>
 <label class="choice"><input type="radio" name="complete" value="no" checked> Not checked yet (mark the text incomplete)</label></fieldset>
 <button type="submit" name="action" value="save">Save {len(ready)} page{"" if len(ready) == 1 else "s"}</button>
 <button type="submit" name="action" value="discard" class="secondary">Cancel, save nothing</button></form>""")
         else:
-            save = (f"""<form action="/pages/confirm" method="post">{_hidden("csrf", csrf)}{_hidden("token", preview.token)}
-{_hidden("complete", "no")}<button type="submit" name="action" value="discard" class="secondary">Clear this check</button></form>""")
+            save = (f"""<form action="/pages/confirm" method="post">{hidden("csrf", csrf)}{hidden("token", preview.token)}
+{hidden("complete", "no")}<button type="submit" name="action" value="discard" class="secondary">Clear this check</button></form>""")
         body += f"""<h3>Check before saving</h3>
 <p>Nothing has been saved yet. {len(ready)} of {len(preview.pages) + len(preview.refused)} files can be saved;
 the rest will be skipped.</p>
@@ -181,7 +178,7 @@ the rest will be skipped.</p>
 pages here. The app reads the link, headline, date and article text from each one, without going online,
 and shows you what it found before anything is saved.</p>
 {body}
-<form action="/pages/preview" method="post" enctype="multipart/form-data">{_hidden("csrf", csrf)}
+<form action="/pages/preview" method="post" enctype="multipart/form-data">{hidden("csrf", csrf)}
 <p><label for="saved-pages-files">Saved pages</label><br>
 <input id="saved-pages-files" name="pages" type="file" multiple accept=".html,.htm,.webarchive" required></p>
 <button type="submit">Check pages</button></form>
@@ -255,14 +252,14 @@ def reference_panel(csrf: str, check: ReferenceCheck | None, error: str | None) 
 <p>{len(load.rows) + len(load.problems)} rows read · {eligible} expected to qualify · {controls} expected not to qualify ·
 {len(load.unsure)} unsure (counted separately) · {len(load.duplicates)} second copies · {len(load.problems)} to fix</p>
 {problem_table}{waiting}{_sensitivity_table(check)}
-<form action="/reference/clear" method="post">{_hidden("csrf", csrf)}
+<form action="/reference/clear" method="post">{hidden("csrf", csrf)}
 <button type="submit" class="secondary">Clear these results</button></form>"""
     return f"""<section id="reference" aria-labelledby="reference-title">
 <h2 id="reference-title">Reference list check</h2>
 <p>Load the list of articles you found yourself, without the app. The app checks every row and compares it with what its search found.</p>
 <p><a href="/reference/template.csv" download="reference-set-template.csv">Download the blank template</a></p>
 {body}
-<form action="/reference/check" method="post" enctype="multipart/form-data">{_hidden("csrf", csrf)}
+<form action="/reference/check" method="post" enctype="multipart/form-data">{hidden("csrf", csrf)}
 <p><label for="reference-file">Reference list (CSV UTF-8)</label><br>
 <input id="reference-file" name="file" type="file" accept=".csv,text/csv" required></p>
 <button type="submit">Check list</button></form>
@@ -325,8 +322,8 @@ def retrieval_panel(csrf: str, routes: list[RetrievalRoute], notice: str | None)
         )
         blocks.append(f"""<h3 id="retrieval-{escape(route.source_slug)}">{escape(route.source_name)}</h3><p>{escape(route.description)}</p>{status}
 <p>Articles: {escape(counts)}</p>
-<form action="/retrieval" method="post">{_hidden("csrf", csrf)}{_hidden("source", route.source_slug)}
-{_hidden("job", route.job_id)}{_hidden("page", route.checkpoint)}{buttons}</form>""")
+<form action="/retrieval" method="post">{hidden("csrf", csrf)}{hidden("source", route.source_slug)}
+{hidden("job", route.job_id)}{hidden("page", route.checkpoint)}{buttons}</form>""")
     return f"""<section id="retrieval" aria-labelledby="retrieval-title">
 <h2 id="retrieval-title">Download article text</h2>
 <p>Downloads one article at a time. An article that cannot be read stays in the collection for you to resolve; it is never dropped.

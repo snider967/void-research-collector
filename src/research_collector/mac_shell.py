@@ -18,6 +18,8 @@ from __future__ import annotations
 from collections.abc import Callable
 import threading
 
+from .errorlog import log_error
+
 POLL_MS = 200
 
 
@@ -50,8 +52,8 @@ def run(server, open_page: Callable[[], None], tk_module=None,
     def open_in_background() -> None:
         try:
             open_page()
-        except Exception:
-            pass  # a failed browser open must not stop the app; the next click tries again
+        except Exception as error:  # a failed browser open must not stop the app; the next click tries again
+            log_error(server.database, error)
 
     def reopen(*_args) -> None:
         # Opening the browser can wait on another program, so it never runs on the

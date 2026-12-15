@@ -153,6 +153,26 @@ class ReportTest(unittest.TestCase):
         with closing(connect(self.database)) as connection, self.assertRaises(Exception):
             connection.execute("UPDATE corpus_snapshots SET article_total = 9")
 
+    def test_a_snapshot_keeps_its_own_research_log(self):
+        # Review 2026-12-15, F09: the log must match the snapshot's corpus, not today's live data.
+        from research_collector.finalize import snapshot_log_csv, snapshot_log_xlsx
+
+        cid = self.article("cbc")
+        snapshot_id = create_snapshot(self.database, "preliminary", today=date(2026, 11, 26))
+        record_decision(self.database, cid, "fulltext", "exclude", "other", "Test change")
+        rows = list(csv.reader(io.StringIO(snapshot_log_csv(self.database, snapshot_id).decode("utf-8-sig"))))
+        self.assertEqual(rows[0][0], "Collection ID")
+        [row] = [r for r in rows[1:] if r[0] == cid]
+        self.assertEqual(row[15], "Included")  # as it was when the snapshot was made
+        live = list(csv.reader(io.StringIO(log_csv(self.database).decode("utf-8-sig"))))
+        self.assertEqual([r for r in live[1:] if r[0] == cid][0][15], "Excluded")
+        workbook = zipfile.ZipFile(io.BytesIO(snapshot_log_xlsx(self.database, snapshot_id)))
+        self.assertIn(f"snapshot {snapshot_id}", workbook.read("xl/sharedStrings.xml").decode()
+                      if "xl/sharedStrings.xml" in workbook.namelist() else
+                      "".join(workbook.read(n).decode() for n in workbook.namelist() if n.startswith("xl/worksheets")))
+        with closing(connect(self.database)) as connection, self.assertRaises(Exception):
+            connection.execute("DELETE FROM snapshot_logs")
+
     def test_a_check_made_before_the_text_changed_does_not_count(self):
         cid = self.article("cbc", include=False)
         checked = lambda: {c.key: c for c in final_checks(self.database, today=date(2027, 1, 5))}["checked"]

@@ -118,7 +118,7 @@ def _check_database(path: Path) -> int:
     return version
 
 
-def _counts(path: Path) -> dict:
+def record_counts(path: Path) -> dict:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
@@ -181,7 +181,7 @@ def create_backup(database: Path, kind: str = "manual", *, note: str = "", now: 
                 "format": FORMAT, "format_version": 1, "kind": kind, "note": note,
                 "created_at": moment.astimezone(UTC).isoformat(timespec="seconds"),
                 "app_version": __version__, "schema_version": schema,
-                "database_sha256": digest, "database_bytes": copy.stat().st_size, "counts": _counts(copy),
+                "database_sha256": digest, "database_bytes": copy.stat().st_size, "counts": record_counts(copy),
             }
             with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
                 archive.writestr(MANIFEST_MEMBER, json.dumps(manifest, indent=2, sort_keys=True))

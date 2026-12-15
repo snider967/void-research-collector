@@ -28,7 +28,9 @@ from .backup import latest_backup
 from .database import connect, utc_now
 from .office import ZIP_TIME, stamp, to_csv
 from .permissions import decide, route_by_id
-from .reports import COUNTING_VERSION, current_totals, local_today, outlet_docx, period, record_export, research_log
+from .office import to_xlsx
+from .reports import (COUNTING_VERSION, LOG_HEADER, _cells, _scope_lines, current_totals, local_today, outlet_docx,
+                      period, record_export, research_log)
 from .research.assessment import latest_config, stale_articles
 from .research.screening import effective_all
 from .research.workspace import QUEUES
@@ -176,6 +178,7 @@ def create_snapshot(database: Path, kind: str, acknowledgement: str = "", *, tod
         connection.execute("BEGIN IMMEDIATE")
         config_id, _ = latest_config(connection)
         members = _members(connection)
+        log_rows = json.dumps([_cells(row) for row in research_log(database)], ensure_ascii=False)
         manifest = json.dumps({
             "kind": kind, "created_at": created, "config_id": config_id, "counting": COUNTING_VERSION,
             "members": [asdict(m) for m in members],
@@ -191,7 +194,46 @@ def create_snapshot(database: Path, kind: str, acknowledgement: str = "", *, tod
             "INSERT INTO snapshot_members VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             [(snapshot_id, m.research_id, m.article_id, m.version_id, m.source_slug, m.word_count, m.content_sha256,
               m.fulltext_event_id) for m in members])
+        connection.execute("INSERT INTO snapshot_logs VALUES (?, ?, ?, ?)",
+                           (snapshot_id, json.dumps(LOG_HEADER), log_rows, hashlib.sha256(log_rows.encode()).hexdigest()))
     return snapshot_id
+
+
+def _snapshot_log(database: Path, snapshot_id: int) -> tuple[Snapshot, list[str], list[list]]:
+    """The research log stored with a snapshot; LookupError if it was made before logs were kept."""
+    item = snapshot(database, snapshot_id)
+    with closing(connect(database)) as connection:
+        row = connection.execute("SELECT header_json, rows_json FROM snapshot_logs WHERE snapshot_id = ?",
+                                 (snapshot_id,)).fetchone()
+    if row is None:
+        raise LookupError("This snapshot was made before research logs were kept with snapshots.")
+    return item, json.loads(row[0]), json.loads(row[1])
+
+
+def snapshot_log_csv(database: Path, snapshot_id: int) -> bytes:
+    item, header, rows = _snapshot_log(database, snapshot_id)
+    payload = to_csv(header, rows)
+    record_export(database, "research-log.csv", item.kind, {"rows": len(rows)}, payload, snapshot_id)
+    return payload
+
+
+def snapshot_log_xlsx(database: Path, snapshot_id: int) -> bytes:
+    item, header, rows = _snapshot_log(database, snapshot_id)
+    status = header.index("Current status")
+    widths = [14, 12, 14, 10, 48, 40, 12, 12, 20, 16, 26, 14, 30, 14, 30, 22, 10, 10, 10, 10, 30, 30, 40, 24, 14, 40]
+    label = "Final" if item.kind == "final" else "Preliminary"
+    about = [["Research Collector research log"]] + [[line] for line in _scope_lines(database, label, stamp())]
+    about += [[f"From snapshot {item.id}, made {stamp(datetime.fromisoformat(item.created_at))}: "
+               f"{item.articles} articles and {item.words:,} words counted. Manifest SHA-256 {item.manifest_sha256}."]]
+    if item.acknowledgement:
+        about.append(["Acknowledged limits: " + item.acknowledgement])
+    payload = to_xlsx([
+        ("All articles", [header] + rows, widths),
+        ("Included", [header] + [r for r in rows if r[status] == QUEUES["included"]], widths),
+        ("Excluded", [header] + [r for r in rows if r[status] == QUEUES["excluded"]], widths),
+        ("About", about, [120])])
+    record_export(database, "research-log.xlsx", item.kind, {"rows": len(rows)}, payload, snapshot_id)
+    return payload
 
 
 @dataclass

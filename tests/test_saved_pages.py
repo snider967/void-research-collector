@@ -168,6 +168,19 @@ class SavedPageImportTest(PageTest):
         self.assertEqual(self.sql("SELECT published_date, published_date_source FROM articles WHERE collection_id = ?",
                                   outcome.result.collection_id), [("2024-03-04", "researcher")])
 
+    def test_the_byline_is_kept_and_appears_in_the_research_log(self):
+        # Review 2026-12-15, TECH §6: the research log gives author, discovery runs and errors.
+        import csv, io
+        from research_collector.reports import log_csv
+        self.permit_text()
+        pages, _ = read_uploads(self.database, [("one.html", html_page())])
+        [outcome] = save_pages(self.database, pages, False)
+        rows = list(csv.DictReader(io.StringIO(log_csv(self.database).decode("utf-8-sig"))))
+        [row] = [r for r in rows if r["Collection ID"] == outcome.result.collection_id]
+        self.assertEqual(row["Author"], "Invented Reporter")
+        self.assertEqual(row["Discovery runs"], "")  # saved by hand, not found by a discovery run
+        self.assertIn("Retrieval problem", row)
+
     def test_a_date_guessed_from_the_page_is_saved_as_a_hint(self):
         # Review 2026-12-15: a generic date tag is a hint, never a confirmed date (TECH §5).
         self.permit_text()

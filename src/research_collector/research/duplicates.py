@@ -2,6 +2,9 @@
 
 Exact copies (identical complete text) are grouped automatically. This is
 allowed by the methodology boundaries in docs/REQUIREMENTS.md section 4.
+The metadata sanity check (TECH §5): when both copies have confirmed
+publication dates more than EXACT_DAYS apart, the pair is only proposed, since
+the same text published months apart may be a stock notice, not one story.
 Near copies are only proposed. The researcher confirms or rejects each one.
 
 Near copies are found by 5-word shingles with an inverted index, so the
@@ -33,11 +36,13 @@ MIN_SHARED = 3
 MAX_SHINGLE_FREQUENCY = 50  # shingles this common are boilerplate
 JACCARD = 0.80
 CONTAINMENT = 0.90
+EXACT_DAYS = 7  # uncalibrated proposal, like the thresholds above
 
 
 @dataclass
 class DuplicateReport:
     exact_grouped: int = 0
+    exact_proposed: int = 0  # exact copies whose confirmed dates are far apart
     near_proposed: int = 0
     needs_decision: list[int] = field(default_factory=list)  # group IDs without a representative
 
@@ -166,9 +171,15 @@ def detect_duplicates(database: Path) -> DuplicateReport:
             for a, b in combinations(sorted(ids), 2):
                 if _known(connection, a, b, "exact"):
                     continue
+                evidence = {"same_text_sha256": True}
+                apart = _days_apart(connection, a, b)
+                if apart is not None and apart > EXACT_DAYS:
+                    evidence["dates_days_apart"] = apart
+                    _candidate(connection, a, b, "exact", 1.0, evidence, "proposed", now)
+                    report.exact_proposed += 1
+                    continue
                 grouped = _join(connection, a, b, "exact copy", now)
-                _candidate(connection, a, b, "exact", 1.0, {"same_text_sha256": True},
-                           "confirmed" if grouped else "proposed", now)
+                _candidate(connection, a, b, "exact", 1.0, evidence, "confirmed" if grouped else "proposed", now)
                 report.exact_grouped += grouped
 
         shingles = {article_id: _shingles(body) for article_id, body, _ in rows
@@ -202,6 +213,16 @@ def detect_duplicates(database: Path) -> DuplicateReport:
             "SELECT id FROM duplicate_groups WHERE status = 'active' AND representative_article_id IS NULL ORDER BY id"
         )]
     return report
+
+
+def _days_apart(connection, a: int, b: int) -> int | None:
+    """Days between two articles' confirmed publication dates, or None if either is not confirmed.
+    The sources are assessment.CONFIRMED_DATE_SOURCES, written out because assessment imports this module."""
+    row = connection.execute(
+        """SELECT ABS(julianday(x.published_date) - julianday(y.published_date)) FROM articles AS x, articles AS y
+           WHERE x.id = ? AND y.id = ? AND x.published_date_source IN ('researcher', 'extracted')
+             AND y.published_date_source IN ('researcher', 'extracted')""", (a, b)).fetchone()
+    return int(row[0]) if row and row[0] is not None else None
 
 
 def _known(connection, a, b, method) -> bool:

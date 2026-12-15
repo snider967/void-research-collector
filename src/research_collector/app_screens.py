@@ -11,14 +11,10 @@ from urllib.parse import quote, urlencode
 
 from . import __version__, appearance
 from .backup import BackupInfo
-from .layout import badge, hidden
+from .layout import badge, hidden, notice_html
 from .office import stamp
 from .research.workspace import QUEUES
 from .screening_screens import UNTITLED, article_href, status_badge
-
-
-def notice_html(text: str | None, alert: bool = False) -> str:
-    return f"<p role='{'alert' if alert else 'status'}'>{escape(text)}</p>" if text else ""
 
 
 def when(value: str | None) -> str:
@@ -345,7 +341,9 @@ def reports_body(csrf: str, totals, checks, snaps, end_text: str, ended: bool, n
     snap_rows = "".join(
         f"<tr><td class='mono'>{s.id}</td><td>{badge('Final', 'ok') if s.kind == 'final' else badge('Preliminary', 'warn')}</td>"
         f"<td>{escape(when(s.created_at))}</td><td class='num'>{s.articles:,}</td><td class='num'>{s.words:,}</td>"
-        f"<td><a href='/snapshots/{s.id}/outlet-table.docx'>Word table</a> · <a href='/snapshots/{s.id}/corpus.zip'>Corpus ZIP</a></td></tr>"
+        f"<td><a href='/snapshots/{s.id}/outlet-table.docx'>Word table</a> · <a href='/snapshots/{s.id}/corpus.zip'>Corpus ZIP</a> · "
+        f"<a href='/snapshots/{s.id}/research-log.xlsx'>Research log (Excel)</a> · "
+        f"<a href='/snapshots/{s.id}/research-log.csv'>CSV</a></td></tr>"
         for s in snaps)
     snap_table = (f"<div class='table-wrap'><table><thead><tr><th scope='col'>No.</th><th scope='col'>Kind</th>"
                   f"<th scope='col'>Made</th><th class='num' scope='col'>Articles</th><th class='num' scope='col'>Words</th>"
@@ -392,7 +390,9 @@ def duplicates_body(csrf: str, pairs, groups, notice: str | None) -> str:
             for cid, outlet, headline, published, excerpt, count in p.articles)
         share = p.evidence.get("containment")
         why = (f"{round(p.score * 100)}% of the wording overlaps" + (f"; {round(share * 100)}% of the shorter one is in the other"
-               if share is not None else "") if p.method == "near" else "Same text, but already in different groups")
+               if share is not None else "") if p.method == "near" else
+               f"Same text, but published {p.evidence['dates_days_apart']} days apart" if "dates_days_apart" in p.evidence
+               else "Same text, but already in different groups")
         cards.append(f"""<section aria-labelledby="pair-{p.candidate_id}"><h2 id="pair-{p.candidate_id}">Possible copy</h2>
 <p class="small muted">{escape(why)}.</p><div class="pair">{sides}</div>
 <div class="decision-buttons" style="margin-top:10px">{_form("/duplicates/pair", csrf, {"candidate": p.candidate_id, "decision": "confirm"}, "Same story: group them")}

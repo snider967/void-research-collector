@@ -192,6 +192,8 @@ class UpgradeBackupTest(unittest.TestCase):
                 for name in ("permission_events_append_only_update", "permission_events_append_only_delete",
                              "routes_network_fixed"):
                     connection.execute(f"DROP TRIGGER {name}")
+                connection.execute("DROP TABLE snapshot_logs")
+                connection.execute("ALTER TABLE articles DROP COLUMN byline")
                 connection.execute("PRAGMA user_version = 7")
             initialize(path)
             with closing(connect(path)) as connection:
@@ -221,6 +223,8 @@ class UpgradeBackupTest(unittest.TestCase):
                 connection.execute("INSERT INTO assessments_v8 SELECT * FROM assessments")
                 connection.execute("DROP TABLE assessments")
                 connection.execute("ALTER TABLE assessments_v8 RENAME TO assessments")
+                connection.execute("DROP TABLE snapshot_logs")
+                connection.execute("ALTER TABLE articles DROP COLUMN byline")
                 connection.execute("PRAGMA user_version = 8")
             initialize(path)
             with closing(connect(path)) as connection:

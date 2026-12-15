@@ -60,6 +60,13 @@ class ScreeningScreenTest(ScreenTest):
         self.decide(odd, "initial", "exclude", reason="outside_date_range")
         self.assertEqual({row.collection_id: row.queue for row in queue_rows(self.database)}[odd], "excluded")
 
+    def test_exact_copies_far_apart_are_explained_on_duplicates(self):
+        self.article(published="2024-01-10")
+        self.article(published="2024-09-10")
+        _, response = self.form("/screening/check")
+        self.assertIn("dates far apart", self.notice(response)[1])
+        self.assertIn("Same text, but published 244 days apart", self.page("/duplicates"))
+
     def test_overview_counts_and_continue_where_you_left_off(self):
         # Review 2026-12-15, UI §2 Home and T09: excluded and duplicate counts, continue the last item.
         first, second = self.article(headline="First invented story"), self.article(headline="Second invented story")

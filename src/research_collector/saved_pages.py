@@ -395,5 +395,8 @@ def save_pages(database: Path, pages: list[SavedPage], complete: bool) -> list[S
             if page.published and current and current[0] is None:  # never overwrite a date the researcher set
                 record_publication_date(connection, link.collection_id, page.published,
                                         "extracted" if page.date_confirmed else "hint", now)
+            if page.byline:  # the first byline read is kept
+                connection.execute("UPDATE articles SET byline = ? WHERE project_id = 1 AND collection_id = ? "
+                                   "AND byline IS NULL", (page.byline, link.collection_id))
         outcomes.append(SavedPageOutcome(page.filename, link, text))
     return outcomes

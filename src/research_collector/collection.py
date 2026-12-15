@@ -7,11 +7,10 @@ from pathlib import Path
 
 from .adapters import SampleDiscovery
 from .database import ACTIVE_JOB_STATES, connect, iso
-from .jobs import ACTIONS, change_state, create_job, recover_interrupted, run_step
+from .jobs import change_state, create_job, recover_interrupted, run_step
 from .permissions import find_route
 
 ADAPTER_VERSION = SampleDiscovery().version
-STATE_TRANSITIONS = ACTIONS
 
 
 @dataclass(frozen=True)

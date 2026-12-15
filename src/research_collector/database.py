@@ -7,7 +7,7 @@ import sqlite3
 
 from . import __version__
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -330,7 +330,7 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                 if version == SCHEMA_VERSION:
                     _record_app_version(connection)
                     return
-                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
                 if version == 0:
                     install_foundation(connection)
@@ -349,7 +349,9 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                     upgrade_to_v7(connection)
                 if version <= 7:
                     upgrade_to_v8(connection)
-                upgrade_to_v9(connection)
+                if version <= 8:
+                    upgrade_to_v9(connection)
+                upgrade_to_v10(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -809,4 +811,25 @@ SCHEMA_V9 = (
 
 def upgrade_to_v9(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA_V9:
+        connection.execute(statement)
+
+
+# Schema 10 keeps each snapshot's research log as it was when the snapshot was
+# made (F09), so the log always matches that snapshot's counts. Snapshots made
+# before schema 10 have no stored log. It also keeps the byline read from a
+# saved page, for the research log's author column (TECH §6).
+SCHEMA_V10 = (
+    "ALTER TABLE articles ADD COLUMN byline TEXT",
+    """CREATE TABLE snapshot_logs (
+        snapshot_id INTEGER PRIMARY KEY REFERENCES corpus_snapshots(id),
+        header_json TEXT NOT NULL,
+        rows_json TEXT NOT NULL,
+        sha256 TEXT NOT NULL CHECK (length(sha256) = 64)
+    )""",
+    *_append_only("snapshot_logs"),
+)
+
+
+def upgrade_to_v10(connection: sqlite3.Connection) -> None:
+    for statement in SCHEMA_V10:
         connection.execute(statement)

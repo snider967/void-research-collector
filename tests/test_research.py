@@ -235,6 +235,24 @@ class DuplicateTest(Base):
         self.assertEqual(detect_duplicates(self.database).exact_grouped, 0)  # idempotent
         self.assertIn("represents", set_representative(self.database, a))
 
+    def test_exact_copies_with_far_apart_confirmed_dates_are_only_proposed(self):
+        # Review 2026-12-15, TECH §5: exact copies are grouped only after a metadata sanity check.
+        self.article(published="2024-01-10")
+        self.article(published="2024-09-10")
+        report = detect_duplicates(self.database)
+        self.assertEqual((report.exact_grouped, report.exact_proposed, report.near_proposed), (0, 1, 0))
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM duplicate_members")[0][0], 0)
+        (candidate,) = self.sql("SELECT id, method, evidence FROM duplicate_candidates WHERE state = 'proposed'")
+        self.assertEqual(candidate[1], "exact")
+        self.assertIn('"dates_days_apart": 244', candidate[2])
+        self.assertEqual(detect_duplicates(self.database).exact_proposed, 0)  # not proposed again
+        self.assertEqual(decide_candidate(self.database, candidate[0], True), "Confirmed as duplicates.")
+
+    def test_exact_copies_a_few_days_apart_are_still_grouped(self):
+        self.article(published="2024-05-01")
+        self.article(published="2024-05-03")
+        self.assertEqual(detect_duplicates(self.database).exact_grouped, 1)
+
     def test_dates_entered_after_grouping_choose_the_representative(self):
         later = self.article(published=None)
         earlier = self.article(published=None)
@@ -315,7 +333,7 @@ class ScreeningTest(Base):
 
     def test_only_the_representative_copy_can_be_included(self):
         early = self.article(published="2024-01-01")
-        late = self.article(published="2024-02-01")
+        late = self.article(published="2024-01-05")
         detect_duplicates(self.database)
         for cid in (early, late):
             record_decision(self.database, cid, "initial", "include")

@@ -139,6 +139,8 @@ def run_pass(database: Path, trigger: str, due_at: datetime | None = None) -> Pa
             new = sum(1 for r in results if r.created)
             summary = (f"Checked {len(results)} article{'' if len(results) == 1 else 's'}; {new} had new results. "
                        f"{report.near_proposed} possible near cop{'y' if report.near_proposed == 1 else 'ies'} found. "
+                       + (f"{report.exact_proposed} exact cop{'y has' if report.exact_proposed == 1 else 'ies have'} "
+                          "dates far apart and need a check on Duplicates. " if report.exact_proposed else "") +
                        "Publisher routes are off, so no new articles were searched for. No decisions were made.")
             outcome = "complete"
         except Exception as error:  # the row must always be closed, or the pass shows as running forever

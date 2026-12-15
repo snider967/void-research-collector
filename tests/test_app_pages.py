@@ -294,6 +294,8 @@ class ReportsPageTest(PageTest):
         status, response = self.get("/snapshots/1/corpus.zip")
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual(self.get("/snapshots/2/corpus.zip")[0], HTTPStatus.NOT_FOUND)
+        self.assertIn("research-log-preliminary-snapshot-1.xlsx", self.get("/snapshots/1/research-log.xlsx")[1])
+        self.assertIn("Collection ID", self.get("/snapshots/1/research-log.csv")[1])
         self.assertEqual(self.form("/snapshots/create", kind="other", acknowledgement="")[0], HTTPStatus.BAD_REQUEST)
 
     def test_downloads_are_real_files(self):

@@ -22,7 +22,6 @@ from datetime import UTC, date, datetime
 from .adapters import sample_retrieval
 from .articles import add_manual_url
 from .collection import (
-    STATE_TRANSITIONS,
     change_rehearsal_state,
     current_detail,
     process_page,
@@ -50,7 +49,8 @@ from . import app_screens
 from .backup import (
     BackupError, backups_dir, latest_backup, create_backup, delete_backup, find_backup, list_backups, read_backup, restore_backup,
 )
-from .finalize import FinalizeError, corpus_export, create_snapshot, final_checks, snapshot, snapshot_docx, snapshots
+from .finalize import (FinalizeError, corpus_export, create_snapshot, final_checks, snapshot, snapshot_docx,
+                       snapshot_log_csv, snapshot_log_xlsx, snapshots)
 from .appearance import CHOICES as APPEARANCE_CHOICES, DEFAULTS as APPEARANCE_DEFAULTS, duplicate_highlights
 from .layout import error_page, page as app_page
 from .library import PER_PAGE, Filters, compare, options as library_options, search, versions
@@ -79,7 +79,7 @@ FORM_POSTS = (
 ARTICLE_PATH = re.compile(r"/screen/([A-Z]{2,5}-[0-9]{6})")
 COMPARE_PATH = re.compile(r"/screen/([A-Z]{2,5}-[0-9]{6})/compare")
 BACKUP_FILE = re.compile(r"/backups/file/([^/]+)")
-SNAPSHOT_FILE = re.compile(r"/snapshots/([1-9][0-9]{0,8})/(outlet-table\.docx|corpus\.zip)")
+SNAPSHOT_FILE = re.compile(r"/snapshots/([1-9][0-9]{0,8})/(outlet-table\.docx|corpus\.zip|research-log\.xlsx|research-log\.csv)")
 REPORT_FILES = {
     "/reports/research-log.csv": ("text/csv; charset=utf-8", "research-log-preliminary.csv"),
     "/reports/research-log.xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -666,7 +666,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
                 start_rehearsal(database, run_id)
             elif action == "next":
                 process_page(database, run_id, checkpoint)
-            elif action in STATE_TRANSITIONS:
+            elif action in JOB_ACTIONS:
                 change_rehearsal_state(database, run_id, action, checkpoint)
             else:
                 self.respond(HTTPStatus.BAD_REQUEST)
@@ -992,6 +992,9 @@ guidance is recorded. You can save links you find yourself and practise with the
         message = f"Checked {len(results)} article{'' if len(results) == 1 else 's'}; {new} had new results."
         if report.exact_grouped:
             message += f" {report.exact_grouped} exact cop{'y was' if report.exact_grouped == 1 else 'ies were'} grouped."
+        if report.exact_proposed:
+            message += (f" {report.exact_proposed} exact cop{'y has' if report.exact_proposed == 1 else 'ies have'} "
+                        "dates far apart; check on Duplicates.")
         if report.near_proposed:
             message += f" {report.near_proposed} possible near cop{'y' if report.near_proposed == 1 else 'ies'} found."
         self.screen_state()["screen_notice"] = message + " No decisions were made."
@@ -1115,9 +1118,9 @@ guidance is recorded. You can save links you find yourself and practise with the
         return self.shell("Backups", "backups", body, subtitle="Verified copies of your research data, and restore.")
 
     def current_counts(self) -> dict:
-        from .backup import _counts
+        from .backup import record_counts
 
-        return _counts(self.server.database)
+        return record_counts(self.server.database)
 
     def backup_confirm_page(self, action: str, name: str) -> str | None:
         try:
@@ -1425,6 +1428,15 @@ guidance is recorded. You can save links you find yourself and practise with the
         if name == "outlet-table.docx":
             self.download(snapshot_docx(self.server.database, snapshot_id),
                           REPORT_FILES["/reports/outlet-table.docx"][0], f"outlet-table-{item.kind}-snapshot-{item.id}.docx")
+        elif name.startswith("research-log"):
+            make, kind = (snapshot_log_xlsx, "xlsx") if name.endswith("xlsx") else (snapshot_log_csv, "csv")
+            try:
+                payload = make(self.server.database, snapshot_id)
+            except LookupError as error:
+                self.redirect("/reports#snaps-title", "reports", str(error))
+                return
+            self.download(payload, REPORT_FILES[f"/reports/research-log.{kind}"][0],
+                          f"research-log-{item.kind}-snapshot-{item.id}.{kind}")
         else:
             payload, _, _ = corpus_export(self.server.database, snapshot_id)
             self.download(payload, "application/zip", f"corpus-{item.kind}-snapshot-{item.id}.zip")
