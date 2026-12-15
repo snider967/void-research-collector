@@ -80,6 +80,10 @@ class ScreeningScreenTest(ScreenTest):
         page = self.page("/")
         self.assertIn("Continue where you left off", page)
         self.assertIn(f'href="/screen/{second}?queue=initial"', page)
+        untitled = self.article(headline="")
+        self.form("/screening/check")
+        self.page(f"/screen/{untitled}")
+        self.assertIn("Untitled (no headline saved)</a>", self.page("/"))
         # Screen without a queue reopens the last queue used.
         self.page("/screen?queue=excluded")
         self.assertIn('aria-current=page>Excluded', self.page("/screen"))

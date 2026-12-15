@@ -142,6 +142,7 @@ class SavedPageImportTest(PageTest):
         _, response = self.send([("one.html", html_page())])
         _, page = self.follow(response)
         self.assertIn("Keeping article text is waiting for permission", page)
+        self.assertIn("once you have recorded the decision", page)  # it is addressed to Void, not about them
         self.assertIn("Link only", page)
         self.form("/pages/confirm", token=self.token(page), action="save", complete="no")
         self.assertEqual(self.sql("SELECT headline, published_date FROM articles WHERE source_slug = 'cbc'"),

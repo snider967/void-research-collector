@@ -62,7 +62,7 @@ from .research.assessment import assess_all, assess_article, set_publication_dat
 from .research.duplicates import detect_duplicates
 from .research.screening import record_decision, save_note, undo as undo_decision
 from .research.workspace import QUEUES, article_view, queue_order, queue_rows
-from .screening_screens import article_href, article_page_body, queue_page_body
+from .screening_screens import UNTITLED, article_href, article_page_body, queue_page_body
 from .saved_pages import (MAX_FILES as SAVED_PAGE_MAX_FILES, MAX_TOTAL_BYTES as SAVED_PAGE_MAX_BYTES, SavedPageError,
                           read_uploads as read_saved_uploads, save_pages as save_saved_pages)
 from .screens import PagePreview, saved_pages_panel
@@ -925,7 +925,7 @@ guidance is recorded. You can save links you find yourself and practise with the
         if row is None or queue not in QUEUES:
             return ""
         return (f'<p class="card">Continue where you left off: <a href="{article_href(collection_id, queue)}">'
-                f'{escape(row.headline)}</a> <span class="muted small">({escape(collection_id)}, '
+                f'{escape(row.headline or UNTITLED)}</a> <span class="muted small">({escape(collection_id)}, '
                 f'{escape(QUEUES[queue])})</span></p>')
 
     def collect_page(self) -> str:

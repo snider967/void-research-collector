@@ -144,7 +144,7 @@ def saved_pages_panel(csrf: str, preview: PagePreview | None, saved: list | None
         blocked_note = (
             "<p class='banner'><strong>Keeping article text is waiting for permission.</strong> For pages marked "
             "\"Link only\", the link, headline and date are saved and the text is not. Keep the page files: you can "
-            "import them again once Void has recorded the decision.</p>" if len(with_text) < len(ready) else "")
+            "import them again once you have recorded the decision.</p>" if len(with_text) < len(ready) else "")
         save = ""
         if ready:
             save = (f"""<form action="/pages/confirm" method="post">{hidden("csrf", csrf)}{hidden("token", preview.token)}
