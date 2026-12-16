@@ -24,6 +24,21 @@ from research_collector.research.screening import record_decision
 T0 = datetime(2026, 11, 26, 15, 0, tzinfo=UTC)
 
 
+
+def undo_schema_11(connection):
+    """Put a current database back to its schema 10 shape (tests only)."""
+    from research_collector.database import SCHEMA_V3
+    for name in ("route_permissions_live_insert", "route_permissions_live_update"):
+        connection.execute(f"DROP TRIGGER {name}")
+    connection.execute("DROP TABLE live_route_approvals")
+    for statement in SCHEMA_V3:
+        if "route_permissions_offline" in statement:
+            connection.execute(statement)
+    connection.execute("UPDATE route_permissions SET state = 'unknown' WHERE route_id IN "
+                       "(SELECT id FROM routes WHERE network <> 'none')")
+    connection.execute("DROP INDEX articles_download_queue")
+    connection.execute("ALTER TABLE articles DROP COLUMN download_tier")
+
 class BackupTest(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -192,6 +207,7 @@ class UpgradeBackupTest(unittest.TestCase):
                 for name in ("permission_events_append_only_update", "permission_events_append_only_delete",
                              "routes_network_fixed"):
                     connection.execute(f"DROP TRIGGER {name}")
+                undo_schema_11(connection)
                 connection.execute("DROP TABLE snapshot_logs")
                 connection.execute("ALTER TABLE articles DROP COLUMN byline")
                 connection.execute("PRAGMA user_version = 7")
@@ -223,6 +239,7 @@ class UpgradeBackupTest(unittest.TestCase):
                 connection.execute("INSERT INTO assessments_v8 SELECT * FROM assessments")
                 connection.execute("DROP TABLE assessments")
                 connection.execute("ALTER TABLE assessments_v8 RENAME TO assessments")
+                undo_schema_11(connection)
                 connection.execute("DROP TABLE snapshot_logs")
                 connection.execute("ALTER TABLE articles DROP COLUMN byline")
                 connection.execute("PRAGMA user_version = 8")

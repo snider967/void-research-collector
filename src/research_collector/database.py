@@ -7,7 +7,7 @@ import sqlite3
 
 from . import __version__
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA_V1 = (
     """CREATE TABLE projects (
@@ -330,7 +330,7 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                 if version == SCHEMA_VERSION:
                     _record_app_version(connection)
                     return
-                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
+                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
                     raise RuntimeError(f"Unsupported proof database schema {version}.")
                 if version == 0:
                     install_foundation(connection)
@@ -351,7 +351,9 @@ def initialize(path: Path, *, backup_before_upgrade: bool = True) -> None:
                     upgrade_to_v8(connection)
                 if version <= 8:
                     upgrade_to_v9(connection)
-                upgrade_to_v10(connection)
+                if version <= 9:
+                    upgrade_to_v10(connection)
+                upgrade_to_v11(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("The database upgrade failed its integrity check.")
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -833,3 +835,97 @@ SCHEMA_V10 = (
 def upgrade_to_v10(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA_V10:
         connection.execute(statement)
+
+
+# Schema 11 records the client's December 15, 2026 decision approving
+# automated collection where allowed (docs/decisions/2026-12-15-...). Only the
+# routes named there may be permitted on the internet; every other internet
+# route stays refused by the same kind of trigger as before. The approvals
+# table is filled only here and cannot be edited, so the list can only grow
+# through a reviewed migration. A permission can still be revoked at any time.
+# collection_runs is rebuilt so live runs can be recorded beside synthetic ones.
+# articles.download_tier orders downloads: 0 New Brunswick likely, 1 other,
+# 2 video or non-article pages.
+LIVE_DECISION_EVIDENCE = "docs/decisions/2026-12-15-automated-retrieval-where-allowed.md"
+LIVE_DECISION_BASIS = (
+    "Client decision (Void, relayed by Vivian, 2026-12-15): automated collection approved where the UNB "
+    "copyright librarian cleared it, the publisher's terms do not forbid it and robots.txt allows it. "
+    "Slow, one request at a time per site, private text only."
+)
+LIVE_ROUTE_APPROVALS = {
+    ("ctv", "sitemap"): ("discovery", "metadata_retention"),
+    ("global", "news-sitemap"): ("discovery", "metadata_retention"),
+    ("ctv", "article-pages"): ("retrieval", "text_retention", "metadata_retention"),
+    ("global", "article-pages"): ("retrieval", "text_retention", "metadata_retention"),
+    ("cbc", "rss-new-brunswick"): ("discovery", "metadata_retention"),
+    ("cbc", "common-crawl-index"): ("discovery", "metadata_retention"),
+    ("ctv", "common-crawl-index"): ("discovery", "metadata_retention"),
+    ("global", "common-crawl-index"): ("discovery", "metadata_retention"),
+}
+RUN_MODES = ("synthetic", "live")
+SCHEMA_V11 = (
+    "DROP TRIGGER route_permissions_offline_insert",
+    "DROP TRIGGER route_permissions_offline_update",
+    """CREATE TABLE live_route_approvals (
+        route_id INTEGER PRIMARY KEY REFERENCES routes(id),
+        evidence_ref TEXT NOT NULL,
+        approved_at TEXT NOT NULL
+    )""",
+    *_append_only("live_route_approvals"),
+    """CREATE TRIGGER route_permissions_live_insert
+        BEFORE INSERT ON route_permissions
+        WHEN NEW.state = 'permitted'
+            AND (SELECT network FROM routes WHERE id = NEW.route_id) <> 'none'
+            AND NOT EXISTS (SELECT 1 FROM live_route_approvals WHERE route_id = NEW.route_id)
+        BEGIN SELECT RAISE(ABORT, 'this internet route is not approved for automated collection'); END""",
+    """CREATE TRIGGER route_permissions_live_update
+        BEFORE UPDATE ON route_permissions
+        WHEN NEW.state = 'permitted'
+            AND (SELECT network FROM routes WHERE id = NEW.route_id) <> 'none'
+            AND NOT EXISTS (SELECT 1 FROM live_route_approvals WHERE route_id = NEW.route_id)
+        BEGIN SELECT RAISE(ABORT, 'this internet route is not approved for automated collection'); END""",
+    f"""CREATE TABLE collection_runs_v11 (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        mode TEXT NOT NULL CHECK (mode IN {_in(RUN_MODES)}),
+        adapter_version TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    "INSERT INTO collection_runs_v11 SELECT id, project_id, mode, adapter_version, created_at FROM collection_runs",
+    "DROP TABLE collection_runs",
+    "ALTER TABLE collection_runs_v11 RENAME TO collection_runs",
+    "ALTER TABLE articles ADD COLUMN download_tier INTEGER NOT NULL DEFAULT 1 CHECK (download_tier IN (0, 1, 2))",
+    "CREATE INDEX articles_download_queue ON articles (source_slug, retrieval_state, download_tier, id)",
+)
+
+
+def upgrade_to_v11(connection: sqlite3.Connection) -> None:
+    now = utc_now()
+    for statement in SCHEMA_V11:
+        connection.execute(statement)
+    if connection.execute("SELECT 1 FROM routes WHERE source_slug = 'global' AND route_key = 'news-sitemap'"
+                          ).fetchone() is None:
+        route_id = _insert_route(connection, "global", (
+            "news-sitemap", "discovery", "public_internet", "Global News sitemap of recent articles"))
+        connection.executemany(
+            "INSERT INTO route_permissions VALUES (?, ?, 'unknown', ?, ?, ?)",
+            ((route_id, operation, PENDING_BASIS, PENDING_EVIDENCE, now) for operation in OPERATIONS),
+        )
+    for (slug, key), operations in LIVE_ROUTE_APPROVALS.items():
+        route_id = connection.execute(
+            "SELECT id FROM routes WHERE source_slug = ? AND route_key = ?", (slug, key)).fetchone()[0]
+        connection.execute("INSERT INTO live_route_approvals VALUES (?, ?, ?)", (route_id, LIVE_DECISION_EVIDENCE, now))
+        for operation in operations:
+            connection.execute(
+                """UPDATE route_permissions SET state = 'permitted', basis = ?, evidence_ref = ?, recorded_at = ?
+                   WHERE route_id = ? AND operation = ?""",
+                (LIVE_DECISION_BASIS, LIVE_DECISION_EVIDENCE, now, route_id, operation),
+            )
+            connection.execute(
+                "INSERT INTO permission_events (route_id, operation, state, basis, evidence_ref, recorded_at) "
+                "VALUES (?, ?, 'permitted', ?, ?, ?)",
+                (route_id, operation, LIVE_DECISION_BASIS, LIVE_DECISION_EVIDENCE, now),
+            )
+    connection.execute(
+        """CREATE TRIGGER live_route_approvals_fixed BEFORE INSERT ON live_route_approvals
+            BEGIN SELECT RAISE(ABORT, 'approved routes are set by a reviewed migration only'); END""")

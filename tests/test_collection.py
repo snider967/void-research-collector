@@ -129,14 +129,20 @@ class MigrationTest(unittest.TestCase):
 
 
 class PermissionTest(Base):
-    def test_only_hand_entered_link_saving_is_permitted_for_publishers(self):
+    def test_publisher_permissions_come_only_from_the_two_client_decisions(self):
         with closing(connect(self.database)) as connection:
             permitted = connection.execute(
                 """SELECT r.source_slug, r.route_key, p.operation, p.evidence_ref
                    FROM route_permissions AS p JOIN routes AS r ON r.id = p.route_id
                    JOIN sources AS s ON s.slug = r.source_slug
-                   WHERE s.kind = 'publisher' AND p.state <> 'unknown' ORDER BY 1"""
+                   WHERE s.kind = 'publisher' AND p.state <> 'unknown'
+                     AND r.route_key = 'manual-entry' ORDER BY 1"""
             ).fetchall()
+            evidence = {row[0] for row in connection.execute(
+                """SELECT p.evidence_ref FROM route_permissions AS p JOIN routes AS r ON r.id = p.route_id
+                   JOIN sources AS s ON s.slug = r.source_slug WHERE s.kind = 'publisher' AND p.state <> 'unknown'""")}
+        self.assertEqual(evidence, {"docs/decisions/2026-11-25-manual-link-saving.md",
+                                    "docs/decisions/2026-12-15-automated-retrieval-where-allowed.md"})
         self.assertEqual(
             permitted,
             [(slug, "manual-entry", "metadata_retention", "docs/decisions/2026-11-25-manual-link-saving.md")
@@ -146,13 +152,13 @@ class PermissionTest(Base):
             route = find_route(connection, "global", "rss-feeds")
             self.assertFalse(decide(connection, route, "discovery").permitted)
 
-    def test_network_route_cannot_be_permitted_in_this_build(self):
+    def test_unapproved_network_route_cannot_be_permitted(self):
         with closing(connect(self.database)) as connection:
-            route = find_route(connection, "global", "article-pages")
-            with self.assertRaisesRegex(sqlite3.IntegrityError, "network routes cannot be permitted"):
+            route = find_route(connection, "global", "site-pages")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "not approved for automated collection"):
                 with connection:
                     record_permission(connection, route, "retrieval", "permitted", "basis", "evidence")
-            self.assertEqual(decide(connection, route, "retrieval").state, "unknown")
+            self.assertEqual(decide(connection, route, "retrieval").state, "unknown")  # site-pages stays off
 
     def test_permitted_requires_basis_and_evidence(self):
         with closing(connect(self.database)) as connection:

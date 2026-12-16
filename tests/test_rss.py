@@ -127,11 +127,12 @@ class RouteStaysOffTest(PageTest):
         self.assertIn("not available in this build", result.job.error_detail)
         self.assertEqual(calls, [])
 
-    def test_rss_route_is_waiting_for_guidance(self):
+    def test_rss_route_may_find_and_save_links_but_never_read_articles(self):
         states = dict(self.sql("""SELECT p.operation, p.state FROM route_permissions p JOIN routes r ON r.id = p.route_id
                                   WHERE r.source_slug = 'cbc' AND r.route_key = 'rss-new-brunswick'"""))
-        self.assertTrue(states)
-        self.assertNotIn("permitted", states.values())
+        self.assertEqual((states["discovery"], states["metadata_retention"]), ("permitted", "permitted"))
+        self.assertNotEqual(states["retrieval"], "permitted")
+        self.assertNotEqual(states["text_retention"], "permitted")
 
 
 class DateHintTest(PageTest):
