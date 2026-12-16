@@ -369,7 +369,7 @@ never gets around a block. Downloaded text stays on this Mac.</p>
 {_notice(notice)}
 <form action="/live" method="post">{hidden("csrf", csrf)}{hidden("action", control)}{hidden("route", "")}{hidden("value", "")}
 <p role="status"><strong>{"Collecting now." if running else "Not collecting."}</strong>
-<button type="submit">{"Stop" if running else "Start collecting"}</button> <a href="/collect#live">Refresh</a></p></form>
+<button type="submit">{"Stop" if running else "Start collecting"}</button> <a href="/collect">Refresh</a></p></form>
 <ul class="plain">{lane_lines}</ul>
 <h3>Routes</h3>
 <p>Each route is off until you turn it on.</p>

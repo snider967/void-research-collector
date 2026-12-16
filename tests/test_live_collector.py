@@ -70,6 +70,12 @@ class LaneTest(unittest.TestCase):
         status = collector.status()["ctv"]
         self.assertEqual(status.state, "finished")
 
+    def test_downloads_wait_for_the_lanes_own_discovery_to_finish(self):
+        for key in ("sitemap", "article-pages"):
+            set_live_route(self.database, "ctv", key, True)
+        self.collector(pages=((), (), (NB,))).run_lane("ctv")  # the link turns up on the third page
+        self.assertIn(("retrieve", "https://ctvnews.ca/atlantic/new-brunswick/article/invented-a/"), self.log)
+
     def test_routes_switched_off_are_not_run(self):
         set_live_route(self.database, "ctv", "sitemap", True)
         collector = self.collector()

@@ -245,7 +245,16 @@ class LiveCollector:
         with closing(connect(self.database)) as connection:
             discovering = [(s, k) for lane in LANES.values() for s, k in lane
                            if s == source and k != "article-pages" and live_route_on(connection, s, k)]
-        return all(route in self._discovery_done for route in discovering) or not self.running_other_lanes()
+        done = [route in self._discovery_done for route in discovering]
+        lane = self._lane_of((source, "article-pages"))
+        own_lane = [route in self._discovery_done for route in discovering if self._lane_of(route) == lane]
+        # The lane's own discovery must finish first; another lane's (Common
+        # Crawl) only while that lane is still running.
+        return all(own_lane) and (all(done) or not self.running_other_lanes())
+
+    @staticmethod
+    def _lane_of(route) -> str:
+        return next(lane for lane, routes in LANES.items() if route in routes)
 
     def running_other_lanes(self) -> bool:
         current = threading.current_thread()

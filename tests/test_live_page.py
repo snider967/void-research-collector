@@ -38,6 +38,12 @@ class LivePanelTest(PageTest):
     def live(self, **fields):
         return self.form("/live", **{"action": "", "route": "", "value": "", **fields})
 
+    def test_refresh_reloads_the_page_rather_than_jumping_within_it(self):
+        # After any button the page is at /collect#live, where a link to
+        # /collect#live would only scroll, not reload.
+        page = self.page()
+        self.assertIn('<a href="/collect">Refresh</a>', page)
+
     def test_every_route_starts_off_and_can_be_switched(self):
         page = self.page()
         self.assertIn("Automatic collection", page)
