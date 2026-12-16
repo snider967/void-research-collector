@@ -31,7 +31,8 @@ DOCX_OUTLETS = {"cbc": "CBC", "ctv": "CTV", "global": "Global"}
 LIMITATIONS = (
     "A completed search pass means one route finished searching one period. It does not show that every "
     "article from that period was found.",
-    "Publisher downloading is off in this build until the copyright librarian's guidance is recorded.",
+    "Article text is downloaded only from Global News and CTV News, for private study. CBC articles are found "
+    "by link only and are not downloaded.",
 )
 ACTION_WORDS = {"include": "Included", "exclude": "Excluded", "defer": "Deferred"}
 

@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 from research_collector.collection import current_rehearsal, process_page, start_rehearsal
 from research_collector.database import SCHEMA_VERSION, connect, initialize, install_foundation, read_foundation
 from research_collector.launcher import launch
+from research_collector.live_collection import LiveCollector
 from research_collector.web import FoundationHandler, FoundationServer
 
 
@@ -35,6 +36,7 @@ class FoundationTest(unittest.TestCase):
             csrf_key="csrf-token",
             database=self.database,
             shutdown=Mock(),
+            collector=LiveCollector(self.database),
         )
 
     def test_migration_is_idempotent_and_sources_are_disabled(self):

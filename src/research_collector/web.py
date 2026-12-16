@@ -65,7 +65,12 @@ from .research.workspace import QUEUES, article_view, queue_order, queue_rows
 from .screening_screens import UNTITLED, article_href, article_page_body, queue_page_body
 from .saved_pages import (MAX_FILES as SAVED_PAGE_MAX_FILES, MAX_TOTAL_BYTES as SAVED_PAGE_MAX_BYTES, SavedPageError,
                           read_uploads as read_saved_uploads, save_pages as save_saved_pages)
-from .screens import PagePreview, saved_pages_panel
+from .database import LIVE_ROUTE_APPROVALS
+from .live_collection import (
+    DOWNLOAD_SCOPES, LANE_NAMES, ROUTE_LABELS, LiveCollector, download_counts, download_scope, route_switches,
+    set_download_scope, set_live_route,
+)
+from .screens import PagePreview, live_panel, saved_pages_panel
 from .uploads import UploadError, UploadedFile, boundary_of, parse_form_data
 
 MAX_UPLOAD_BYTES = 5_100_000
@@ -75,7 +80,7 @@ FORM_POSTS = (
     "/backups/create", "/backups/restore", "/backups/delete", "/backups/reveal",
     "/settings/schedule", "/settings/backup", "/settings/onboarding", "/settings/run-pass",
     "/pages/confirm", "/settings/appearance", "/settings/appearance/reset",
-    "/duplicates/pair", "/duplicates/representative", "/duplicates/remove", "/snapshots/create",
+    "/duplicates/pair", "/duplicates/representative", "/duplicates/remove", "/snapshots/create", "/live",
 )
 ARTICLE_PATH = re.compile(r"/screen/([A-Z]{2,5}-[0-9]{6})")
 COMPARE_PATH = re.compile(r"/screen/([A-Z]{2,5}-[0-9]{6})/compare")
@@ -125,6 +130,7 @@ class FoundationServer(HTTPServer):
         self.cookie_name = "rc_" + token_urlsafe(12)
         self.csrf_key = token_urlsafe(32)
         self.notice: str | None = None
+        self._collector = None
         super().__init__(("127.0.0.1", 0), FoundationHandler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
@@ -133,6 +139,21 @@ class FoundationServer(HTTPServer):
         # The service binds to a numeric loopback address, so startup needs no hostname lookup.
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+    @property
+    def collector(self):
+        """The live collector, made on first use. It runs only while the app is open."""
+        if self._collector is None:
+            self._collector = LiveCollector(self.database)
+        return self._collector
+
+    @collector.setter
+    def collector(self, value) -> None:
+        self._collector = value
+
+    def stop_collecting(self) -> None:
+        if self._collector is not None:
+            self._collector.stop()
 
     @property
     def launch_url(self) -> str:
@@ -331,6 +352,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
             "/settings/appearance/reset": self.post_settings_appearance_reset,
             "/duplicates/pair": self.post_duplicate_pair, "/duplicates/representative": self.post_duplicate_representative,
             "/duplicates/remove": self.post_duplicate_remove, "/snapshots/create": self.post_snapshot_create,
+            "/live": self.post_live,
         }.get(self.path)
         if handler is not None:
             handler()
@@ -641,6 +663,52 @@ class FoundationHandler(BaseHTTPRequestHandler):
                 ))
         return views
 
+    def post_live(self) -> None:
+        form = self.read_form({"csrf", "action", "route", "value"}, 999)
+        if form is None:
+            return
+        action, route, value = form["action"], form["route"], form["value"]
+        database = self.server.database
+        try:
+            if action == "switch":
+                source, _, key = route.partition(":")
+                if (source, key) not in LIVE_ROUTE_APPROVALS or value not in ("on", "off"):
+                    self.respond(HTTPStatus.BAD_REQUEST)
+                    return
+                set_live_route(database, source, key, value == "on")
+                message = f"{ROUTE_LABELS[(source, key)]}: turned {value}."
+            elif action == "scope":
+                if value not in DOWNLOAD_SCOPES:
+                    self.respond(HTTPStatus.BAD_REQUEST)
+                    return
+                set_download_scope(database, value)
+                message = ("Every other article will also be downloaded, after the New Brunswick ones." if value == "all"
+                           else "Only articles likely to be about New Brunswick will be downloaded.")
+            elif action == "start":
+                if not any(on for *_, on in route_switches(database)):
+                    message = "Turn on at least one route below first."
+                else:
+                    started = self.server.collector.start()
+                    message = "Collecting started." if started else "Collecting is already running."
+            elif action == "stop":
+                self.server.collector.stop()
+                message = "Stopping after the current request. Press Start to carry on where it left off."
+            else:
+                self.respond(HTTPStatus.BAD_REQUEST)
+                return
+        except sqlite3.Error:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                         '<p>The change could not be saved.</p><p><a href="/collect#live">Return</a> and try again.</p>')
+            return
+        self.redirect("/collect#live", "live", message)
+
+    def live_section(self) -> str:
+        collector = self.server.collector
+        text, _ = self.notice("live")
+        return live_panel(self.server.csrf_key, route_switches(self.server.database),
+                          download_scope(self.server.database), collector.running(), collector.status(), LANE_NAMES,
+                          download_counts(self.server.database), text)
+
     def post_manual_url(self) -> None:
         form = self.read_form({"csrf", "source", "url", "title"}, 8192)
         if form is None:
@@ -902,8 +970,8 @@ class FoundationHandler(BaseHTTPRequestHandler):
                        else "<strong>No backup yet.</strong> <a href='/backups'>Make one now</a>.")
         last_pass = (f"Last pass: {escape(app_screens.when(recent[0].started_at))}." if recent else "No scheduled passes yet.")
         text, _ = self.notice("overview")
-        body = f"""{app_screens.notice_html(text)}{missed}<div class="banner"><strong>Publisher downloading is off.</strong> It stays off until the copyright librarian's
-guidance is recorded. You can save links you find yourself and practise with the sample source.</div>
+        body = f"""{app_screens.notice_html(text)}{missed}<div class="banner"><strong>Live collection runs only when you start it in <a href="/collect#live">Collect</a>.</strong>
+It downloads Global News and CTV News articles for private study and finds CBC links without downloading them.</div>
 <div class="grid stats">{cards}</div>
 {self.continue_link(rows)}{onboarding}
 <p class="muted small">{backup_line} {last_pass} Schedule: {"daily at " + escape(values["schedule_time"]) if values["schedule"] == "daily" else "only when you choose"}.</p>
@@ -929,7 +997,7 @@ guidance is recorded. You can save links you find yourself and practise with the
                 f'{escape(QUEUES[queue])})</span></p>')
 
     def collect_page(self) -> str:
-        body = (self.manual_link_panel() + self.saved_pages_section() + self.bulk_links_section() + self.retrieval_section()
+        body = (self.live_section() + self.manual_link_panel() + self.saved_pages_section() + self.bulk_links_section() + self.retrieval_section()
                 + self.rehearsal_panel())
         return self.shell("Collect", "collect", body, subtitle="Save article links and download text where it is permitted.")
 

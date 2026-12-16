@@ -67,6 +67,7 @@ def launch(directory: Path, open_browser=webbrowser.open) -> None:
                     open_page()
                     server.serve_forever()
             finally:
+                server.stop_collecting()
                 scheduler.stop()
                 endpoint.unlink(missing_ok=True)
 

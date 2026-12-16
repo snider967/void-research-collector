@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from research_collector.articles import add_manual_url
 from research_collector.database import connect, initialize
+from research_collector.live_collection import LiveCollector
 from research_collector.link_import import LinkRow, preview_links, save_links
 from research_collector.reference import TEMPLATE_COLUMNS
 from research_collector.uploads import UploadError, parse_form_data
@@ -63,7 +64,7 @@ class ScreenTest(unittest.TestCase):
         self.server = SimpleNamespace(
             host="127.0.0.1:39204", origin="http://127.0.0.1:39204", startup_key="bootstrap",
             session_key="session", cookie_name="rc_test", csrf_key="csrf-token",
-            database=self.database, shutdown=Mock(), notice=None,
+            database=self.database, shutdown=Mock(), notice=None, collector=LiveCollector(self.database),
         )
 
     def request(self, method, path, *, headers=None, body=b""):
@@ -281,7 +282,7 @@ class RetrievalScreenTest(ScreenTest):
         with closing(connect(self.database)) as connection:
             before = connection.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
         section = self.section()
-        self.assertEqual(section.count("Downloading is off until the copyright librarian"), 3)
+        self.assertEqual(section.count("Downloading from this source is not approved."), 3)
         self.assertEqual(section.count("Articles: No articles yet"), 3)  # the v0.1.0 demo record is not counted
         self.assertEqual(self.retrieval("start")[1].split("Location: ")[1].split("\r\n")[0], "/collect#retrieval-synthetic")
         self.retrieval("cancel")

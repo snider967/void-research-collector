@@ -1,0 +1,115 @@
+"""The background collector's lanes, run synchronously with invented adapters. No network."""
+
+from contextlib import closing
+from datetime import UTC, date, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from research_collector.adapters import AdapterError, Candidate, DiscoveryPage, RetrievedText
+from research_collector.database import connect, initialize
+from research_collector.live_collection import LiveCollector, set_live_route
+
+T0 = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+NB = "https://www.ctvnews.ca/atlantic/new-brunswick/article/invented-a/"
+OTHER = "https://www.ctvnews.ca/calgary/article/invented-b/"
+BODY = "Invented text. " * 60
+
+
+class Discovery:
+    network, version = "public_internet", "fake-v1"
+
+    def __init__(self, pages, log):
+        self.pages, self.log = pages, log
+
+    def discover(self, checkpoint):
+        self.log.append(("discover", checkpoint))
+        following = checkpoint + 1 if checkpoint + 1 < len(self.pages) else None
+        return DiscoveryPage(tuple(Candidate(url) for url in self.pages[checkpoint]), following)
+
+
+class Retrieval:
+    network, version = "public_internet", "fake-v1"
+
+    def __init__(self, log, error=None):
+        self.log, self.error = log, error
+
+    def retrieve(self, url):
+        self.log.append(("retrieve", url))
+        if self.error:
+            raise self.error
+        return RetrievedText(BODY, True)
+
+
+class LaneTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Path(directory.name) / "test.sqlite3"
+        initialize(self.database)
+        self.log = []
+        self.windows = []
+
+    def collector(self, pages=((NB, OTHER),), retrieval_error=None):
+        def factory(source, key, window_start):
+            self.windows.append((source, key, window_start))
+            if key == "article-pages":
+                return Retrieval(self.log, retrieval_error)
+            return Discovery(list(pages), self.log)
+        return LiveCollector(self.database, adapter_factory=factory, now=lambda: T0, today=lambda: date(2026, 12, 16),
+                             idle_wait=0)
+
+    def test_a_lane_finds_links_then_downloads_the_nb_likely_ones(self):
+        for key in ("sitemap", "article-pages"):
+            set_live_route(self.database, "ctv", key, True)
+        collector = self.collector(pages=((NB, OTHER), ()))
+        collector.run_lane("ctv")
+        self.assertEqual([entry for entry in self.log if entry[0] == "retrieve"],
+                         [("retrieve", "https://ctvnews.ca/atlantic/new-brunswick/article/invented-a/")])
+        status = collector.status()["ctv"]
+        self.assertEqual(status.state, "finished")
+
+    def test_routes_switched_off_are_not_run(self):
+        set_live_route(self.database, "ctv", "sitemap", True)
+        collector = self.collector()
+        collector.run_lane("ctv")
+        self.assertFalse(any(entry[0] == "retrieve" for entry in self.log))
+        collector.run_lane("global")
+        self.assertEqual(collector.status()["global"].state, "off")
+
+    def test_a_blocked_download_stops_that_route_and_says_so(self):
+        for key in ("sitemap", "article-pages"):
+            set_live_route(self.database, "ctv", key, True)
+        collector = self.collector(retrieval_error=AdapterError("access_denied", "Refused."))
+        collector.run_lane("ctv")
+        status = collector.status()["ctv"]
+        self.assertEqual(status.state, "stopped")
+        self.assertIn("Refused", status.message)
+        self.assertEqual(len([e for e in self.log if e[0] == "retrieve"]), 1)  # no retry around a block
+
+    def test_the_next_run_starts_the_day_before_the_last_finished_day(self):
+        set_live_route(self.database, "ctv", "sitemap", True)
+        self.collector().run_lane("ctv")
+        self.collector().run_lane("ctv")
+        starts = [window for source, key, window in self.windows if key == "sitemap"]
+        self.assertEqual(starts[0], "2024-11-01")
+        self.assertEqual(starts[-1], "2026-12-15")
+
+    def test_a_stop_request_ends_the_lane_between_steps(self):
+        set_live_route(self.database, "ctv", "sitemap", True)
+        collector = self.collector(pages=((NB,),) * 50)
+        original = collector._step
+
+        def step_then_stop(*args):
+            collector.stop()
+            return original(*args)
+        collector._step = step_then_stop
+        collector.run_lane("ctv")
+        self.assertEqual(len(self.log), 1)
+        self.assertEqual(collector.status()["ctv"].state, "stopped by you")
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT state FROM collection_jobs").fetchone()[0], "paused")
+
+
+if __name__ == "__main__":
+    unittest.main()

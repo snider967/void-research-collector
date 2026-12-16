@@ -273,8 +273,10 @@ you choose another. If a copy is already included, the app never moves that appr
 <section aria-labelledby="h-coverage"><h2 id="h-coverage">Coverage</h2>
 <p>A completed search pass means one route finished searching one period. It does not show that every article from that
 period was found. The reference list check measures how many of your own known articles the search finds.</p>
-<p>Publisher downloading is off in this build until the copyright librarian's guidance is recorded. If a source refuses
-access, the app stops that route and records it; it never tries to get around a block.</p></section>
+<p>Live collection runs only while the app is open, and only on the routes you turn on in Collect. It reads Global News
+and CTV News article text for private study, and only finds links from CBC; CBC articles are never downloaded. It sends
+one request at a time to each site, several seconds apart, and obeys each site's robots.txt. If a site refuses access,
+the app stops that route and records it; it never tries to get around a block.</p></section>
 <section aria-labelledby="h-reports"><h2 id="h-reports">Reports and finalizing</h2>
 <p>Before the study period ends on December 31, 2026, every report is labelled preliminary. After it ends, the Reports
 page checks that screening is finished, duplicates are resolved, the totals reconcile and a recent backup exists, and

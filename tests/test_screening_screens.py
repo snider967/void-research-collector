@@ -223,7 +223,7 @@ class ShellTest(ScreenTest):
         self.assertIn('<div class="label">Articles saved</div><div class="value">0</div>', page)
         add_manual_url(self.database, "synthetic", "https://examples.invalid/x", "X")
         self.assertIn('<div class="label">Articles saved</div><div class="value">1</div>', self.page("/"))
-        self.assertIn("Publisher downloading is off.", page)
+        self.assertIn("Live collection runs only when you start it", page)
 
     def test_version_is_shown_and_matches_the_package(self):
         import tomllib

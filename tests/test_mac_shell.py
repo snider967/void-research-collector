@@ -163,11 +163,14 @@ class OpenCheckTest(unittest.TestCase):
                 def serve_forever(self):
                     opened.append("served")
 
+                def stop_collecting(self):
+                    opened.append("collecting stopped")
+
             with patch.object(launcher.sys, "platform", "darwin"), \
                     patch.object(launcher, "run_mac_shell", lambda *a, **k: False), \
                     patch.object(launcher, "FoundationServer", Server), patch.object(launcher, "Scheduler"):
                 launcher.launch(Path(directory), opened.append)
-            self.assertEqual(opened, ["http://127.0.0.1:1/open?key=" + "A" * 43, "served"])
+            self.assertEqual(opened, ["http://127.0.0.1:1/open?key=" + "A" * 43, "served", "collecting stopped"])
 
 
 if __name__ == "__main__":

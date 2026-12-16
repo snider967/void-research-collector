@@ -1,15 +1,12 @@
-"""CBC news feed (RSS) discovery, built but switched off.
+"""CBC news feed (RSS) discovery.
 
 CBC's terms of use allow its RSS feeds for private purposes, while forbidding
 automated scraping of its site without written permission (terms of use
 review, November 27, 2026). A feed only lists recent articles, so this route
 can help find new 2026 articles but not the 2023 to 2025 back catalogue.
 
-The route stays off on three independent gates until Void approves it:
-1. its discovery and link-saving permissions stay "waiting for guidance"
-   until Void's decision is recorded with its basis;
-2. the job runner refuses every adapter that uses the network in this build;
-3. this adapter is not registered with the Collect page.
+Void approved this route on December 15, 2026 (schema 11). It stays off
+until Void switches it on in Collect, and stops if cbc.ca refuses robots.txt.
 
 Only links, headlines and publication dates are read from the feed. Article
 text is never fetched by this route.

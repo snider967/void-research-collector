@@ -303,7 +303,7 @@ def retrieval_panel(csrf: str, routes: list[RetrievalRoute], notice: str | None)
             blocks.append(
                 f"<h3 id='retrieval-{escape(route.source_slug)}'>{escape(route.source_name)}</h3>"
                 f"<p>{escape(route.description)}</p>"
-                "<p>Downloading is off until the copyright librarian's guidance is recorded. "
+                "<p>Downloading from this source is not approved. "
                 "Nothing will be downloaded from this source.</p>"
                 f"<p>Articles: {escape(counts)}</p>"
             )
@@ -329,3 +329,62 @@ def retrieval_panel(csrf: str, routes: list[RetrievalRoute], notice: str | None)
 <p>Downloads one article at a time. An article that cannot be read stays in the collection for you to resolve; it is never dropped.
 The sample source works offline. One of its articles has no text on purpose, to show this.</p>
 {_notice(notice)}{"".join(blocks)}</section>"""
+
+
+LANE_STATES = {"idle": "Not started", "off": "Off", "running": "Working", "waiting": "Waiting briefly",
+               "finished": "Finished for now", "stopped": "Stopped", "stopped by you": "Stopped by you"}
+OUTLET_NAMES = {"cbc": "CBC News", "ctv": "CTV News", "global": "Global News"}
+
+
+def live_panel(csrf: str, switches, scope: str, running: bool, lanes, lane_names, counts, notice: str | None) -> str:
+    rows = []
+    for source, key, label, on in switches:
+        button = (f'<form action="/live" method="post" class="inline">{hidden("csrf", csrf)}{hidden("action", "switch")}'
+                  f'{hidden("route", f"{source}:{key}")}{hidden("value", "off" if on else "on")}'
+                  f'<button type="submit">{"Turn off" if on else "Turn on"}</button></form>')
+        rows.append(f"<tr><td>{escape(label)}</td><td>{'On' if on else 'Off'}</td><td>{button}</td></tr>")
+    lane_lines = "".join(
+        f"<li><strong>{escape(lane_names[lane])}:</strong> {escape(LANE_STATES.get(status.state, status.state))}"
+        f"{' · ' + str(status.steps) + ' steps' if status.steps else ''}"
+        f"{' · ' + escape(status.message) if status.message else ''}</li>"
+        for lane, status in lanes.items())
+    count_rows = []
+    for source in ("ctv", "global", "cbc"):
+        c = counts.get(source, {})
+        count_rows.append(
+            f"<tr><td>{OUTLET_NAMES[source]}</td><td>{c.get('nb_done', 0)}</td><td>{c.get('nb_waiting', 0)}</td>"
+            f"<td>{c.get('other_done', 0)}</td><td>{c.get('other_waiting', 0)}</td>"
+            f"<td>{c.get('nb_failed', 0) + c.get('other_failed', 0)}</td><td>{c.get('not_article', 0)}</td></tr>")
+    control = "stop" if running else "start"
+    scope_form = "".join(
+        f'<label><input type="radio" name="value" value="{value}"{" checked" if scope == value else ""}> {escape(text)}</label><br>'
+        for value, text in (("nb_likely", "Download only articles likely to be about New Brunswick (fastest)"),
+                            ("all", "Also download every other article, after the New Brunswick ones (much slower)")))
+    return f"""<section id="live" aria-labelledby="live-title">
+<h2 id="live-title">Automatic collection</h2>
+<p>Approved on December 15 for CTV News and Global News, their sitemaps, Common Crawl's index and CBC's feed.
+CBC article text is never downloaded. It runs only while this app is open, one request at a time per site, at least
+5 seconds apart, and follows each site's robots.txt. If a site refuses, that route stops and says so here; the app
+never gets around a block. Downloaded text stays on this Mac.</p>
+{_notice(notice)}
+<form action="/live" method="post">{hidden("csrf", csrf)}{hidden("action", control)}{hidden("route", "")}{hidden("value", "")}
+<p role="status"><strong>{"Collecting now." if running else "Not collecting."}</strong>
+<button type="submit">{"Stop" if running else "Start collecting"}</button> <a href="/collect#live">Refresh</a></p></form>
+<ul class="plain">{lane_lines}</ul>
+<h3>Routes</h3>
+<p>Each route is off until you turn it on.</p>
+<table><thead><tr><th scope="col">Route</th><th scope="col">Now</th><th scope="col">Change</th></tr></thead>
+<tbody>{"".join(rows)}</tbody></table>
+<h3>What to download</h3>
+<p>Every link found is saved and counted. Articles likely to be about New Brunswick, from their section, address or
+headline, are downloaded first. This is only an order: screening still reads the full text against your criteria.
+A national story about New Brunswick with no hint in its address or headline is in "other articles".</p>
+<form action="/live" method="post">{hidden("csrf", csrf)}{hidden("action", "scope")}{hidden("route", "")}
+<fieldset><legend>Download</legend>{scope_form}</fieldset><button type="submit">Save</button></form>
+<table><thead><tr><th scope="col">Outlet</th><th scope="col">Likely NB, downloaded</th><th scope="col">Likely NB, waiting</th>
+<th scope="col">Other, downloaded</th><th scope="col">Other, not downloaded</th><th scope="col">Could not be read</th>
+<th scope="col">Videos and other pages (not downloaded)</th></tr></thead><tbody>{"".join(count_rows)}</tbody></table>
+<p class="muted small">CTV's sitemaps start in about November 2024 and Global's covers only the last few days, so
+earlier articles come from Common Crawl's index and from links you save yourself. Links you save for CTV and Global
+are downloaded too.</p>
+</section>"""
