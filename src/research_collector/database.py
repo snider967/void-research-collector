@@ -845,7 +845,7 @@ def upgrade_to_v10(connection: sqlite3.Connection) -> None:
 # through a reviewed migration. A permission can still be revoked at any time.
 # collection_runs is rebuilt so live runs can be recorded beside synthetic ones.
 # articles.download_tier orders downloads: 0 New Brunswick likely, or a link
-# Void added herself (every article before schema 11, and any added by hand
+# Void added themself (every article before schema 11, and any added by hand
 # since), 1 other, 2 video or non-article pages. Discovery sets the tier of
 # the links it finds.
 LIVE_DECISION_EVIDENCE = "docs/decisions/2026-12-15-automated-retrieval-where-allowed.md"
