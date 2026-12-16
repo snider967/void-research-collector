@@ -36,3 +36,24 @@ def live_route_on(connection: sqlite3.Connection, source_slug: str, route_key: s
         return False
     row = connection.execute("SELECT value FROM settings WHERE key = ?", (switch_key(source_slug, route_key),)).fetchone()
     return row is not None and row[0] == "on"
+
+
+DOWNLOAD_SCOPES = ("nb_likely", "all")
+SCOPE_KEY = "live:download_scope"
+
+
+def set_download_scope(database: Path, scope: str, now: datetime | None = None) -> None:
+    """nb_likely: download New Brunswick likely links only (the default). all: other articles too. Never videos."""
+    if scope not in DOWNLOAD_SCOPES:
+        raise ValueError("unknown download scope")
+    with closing(connect(database)) as connection, connection:
+        connection.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (SCOPE_KEY, scope, iso(now or datetime.now(UTC))),
+        )
+
+
+def download_tiers(connection: sqlite3.Connection) -> tuple[int, ...]:
+    row = connection.execute("SELECT value FROM settings WHERE key = ?", (SCOPE_KEY,)).fetchone()
+    return (0, 1) if row and row[0] == "all" else (0,)

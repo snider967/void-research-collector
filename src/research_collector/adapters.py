@@ -29,6 +29,9 @@ class DiscoveryPage:
 class RetrievedText:
     body_text: str
     complete: bool
+    headline: str | None = None  # read from the page; kept only where the article has none yet
+    published: date | None = None
+    byline: str | None = None
 
 
 class AdapterError(Exception):

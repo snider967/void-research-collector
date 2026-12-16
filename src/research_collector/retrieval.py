@@ -21,7 +21,7 @@ collection for manual resolution.
 """
 
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import random
 import sqlite3
@@ -32,19 +32,22 @@ from .database import connect, iso
 from .jobs import (
     RESTRICTING, TRANSIENT, StepResult, backoff_delay, claim, create_job, finish, load_job, owned, release,
 )
+from .live_collection import download_tiers
 from .permissions import find_route
+from .research.assessment import record_publication_date
 
 PENDING_STATES = ("discovered", "metadata_available", "retrieval_pending")
 
 
 def create_retrieval_job(
     database: Path, source_slug: str, route_key: str, idempotency_key: str, now: datetime,
-    *, adapter_version: str = "synthetic-v1", max_attempts: int = 4,
+    *, adapter_version: str = "synthetic-v1", max_attempts: int = 4, mode: str = "synthetic",
 ) -> int | None:
     """Queue a retrieval job for one source's retrieval route.
 
     Returns the job ID, or None if the key was used before or the route already
-    has an active job. Only synthetic runs exist in this build.
+    has an active job. Live runs are for approved internet routes; the job
+    runner checks the route's permissions and switch at every step.
     """
     with closing(connect(database)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -53,8 +56,8 @@ def create_retrieval_job(
             raise LookupError("no retrieval route with that name")
         run_id = connection.execute(
             "INSERT INTO collection_runs (project_id, mode, adapter_version, created_at) "
-            "VALUES (1, 'synthetic', ?, ?)",
-            (adapter_version, iso(now)),
+            "VALUES (1, ?, ?, ?)",
+            (mode, adapter_version, iso(now)),
         ).lastrowid
         job_id = create_job(connection, run_id, route.id, idempotency_key, now, max_attempts=max_attempts)
         if job_id is None:
@@ -62,14 +65,30 @@ def create_retrieval_job(
         return job_id
 
 
-def next_article(connection: sqlite3.Connection, source_slug: str, after_id: int):
+def next_article(connection: sqlite3.Connection, route, after_id: int):
+    """The next article to download. Offline routes go in ID order after the checkpoint.
+
+    Live routes take New Brunswick likely articles first (download tier 0),
+    then other articles only when the researcher chose "all", and never
+    videos or other non-article pages (tier 2). An article leaves the queue
+    when its state changes, so no checkpoint is needed to resume.
+    """
     placeholders = ", ".join("?" for _ in PENDING_STATES)
+    if route.network == "none":
+        return connection.execute(
+            f"""SELECT id, canonical_url FROM articles
+                WHERE project_id = 1 AND source_slug = ? AND id > ? AND canonical_url IS NOT NULL
+                  AND retrieval_state IN ({placeholders})
+                ORDER BY id LIMIT 1""",
+            (route.source_slug, after_id, *PENDING_STATES),
+        ).fetchone()
+    tiers = download_tiers(connection)
     return connection.execute(
         f"""SELECT id, canonical_url FROM articles
-            WHERE project_id = 1 AND source_slug = ? AND id > ? AND canonical_url IS NOT NULL
-              AND retrieval_state IN ({placeholders})
-            ORDER BY id LIMIT 1""",
-        (source_slug, after_id, *PENDING_STATES),
+            WHERE project_id = 1 AND source_slug = ? AND canonical_url IS NOT NULL
+              AND retrieval_state IN ({placeholders}) AND download_tier IN ({", ".join("?" for _ in tiers)})
+            ORDER BY download_tier, id LIMIT 1""",
+        (route.source_slug, *PENDING_STATES, *tiers),
     ).fetchone()
 
 
@@ -88,7 +107,7 @@ def run_retrieval_step(
     job, route, _ = claimed
 
     with closing(connect(database)) as connection:
-        article = next_article(connection, route.source_slug, job.checkpoint)
+        article = next_article(connection, route, job.checkpoint)
     if article is None:
         with closing(connect(database)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -120,13 +139,39 @@ def run_retrieval_step(
                 # is saved, so the same article is tried again after resuming.
                 return StepResult("discarded", load_job(connection, job.id))
             if failure is None:
-                store_version(connection, article_id, route, body, bool(result.complete), "retrieval", iso(now))
+                if store_version(connection, article_id, route, body, bool(result.complete), "retrieval",
+                                 iso(now)) == "unchanged":
+                    # The same text again still takes the article out of the queue.
+                    set_state(connection, article_id, route,
+                              "text_available" if result.complete else "text_incomplete", None, iso(now))
+                _keep_page_details(connection, article_id, result, iso(now))
                 _advance(connection, job, article_id, iso(now))
                 return StepResult("saved", load_job(connection, job.id))
             return _record_failure(connection, job, route, article_id, now, rng, failure)
     except sqlite3.Error:
         release(database, job.id, owner, now)
         raise
+
+
+def _keep_page_details(connection, article_id: int, result: RetrievedText, stamp: str) -> None:
+    """Fill the headline, date and byline from the page, never overwriting what is already there."""
+    headline = getattr(result, "headline", None)
+    if isinstance(headline, str) and headline.strip():
+        connection.execute("UPDATE articles SET headline = ? WHERE id = ? AND (headline IS NULL OR headline = '')",
+                           (" ".join(headline.split())[:500], article_id))
+    byline = getattr(result, "byline", None)
+    if isinstance(byline, str) and byline.strip():
+        connection.execute("UPDATE articles SET byline = ? WHERE id = ? AND byline IS NULL",
+                           (" ".join(byline.split())[:300], article_id))
+    published = getattr(result, "published", None)
+    if isinstance(published, date):
+        row = connection.execute("SELECT collection_id, published_date, published_date_source FROM articles "
+                                 "WHERE id = ?", (article_id,)).fetchone()
+        if row[1] is None or row[2] == "hint":  # a page's own date replaces a hint, never the researcher's
+            try:
+                record_publication_date(connection, row[0], published, "extracted", stamp)
+            except ValueError:
+                pass  # a date in the future is not kept
 
 
 def _advance(connection, job, article_id: int, stamp: str, *, error_class=None, detail=None) -> None:
@@ -165,9 +210,10 @@ def _record_failure(connection, job, route, article_id, now, rng, error: Adapter
         _advance(connection, job, article_id, stamp, error_class=error_class,
                  detail="An article could not be retrieved after several tries. It needs manual resolution.")
         return StepResult("article_failed", load_job(connection, job.id))
-    if error_class in ("parser_failure", "invalid_data"):
+    if error_class in ("parser_failure", "invalid_data", "not_found", "not_allowed"):
         set_state(connection, article_id, route, "retrieval_failed", detail, stamp)
-        _advance(connection, job, article_id, stamp, error_class=error_class,
+        _advance(connection, job, article_id, stamp, error_class="invalid_data" if error_class.startswith("not_")
+                 else error_class,
                  detail="An article's text could not be read. It needs manual resolution.")
         return StepResult("article_failed", load_job(connection, job.id))
     finish(connection, job, "failed", stamp, error_class="internal", detail=error.detail)

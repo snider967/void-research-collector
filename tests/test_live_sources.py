@@ -123,3 +123,58 @@ class CommonCrawlTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+from research_collector.live_sources import ArticlePageRetrieval, fetch_address  # noqa: E402
+
+WORDS = " ".join(["word"] * 50)
+CTV_PAGE = f"""<html><head><script type="application/ld+json">{json.dumps({
+    "@context": "https://schema.org", "@type": "ReportageNewsArticle", "headline": "Invented CTV headline",
+    "datePublished": "2025-06-16T22:30:09.674Z", "author": [{"@type": "Person", "name": "Invented Reporter"}],
+    "articleBody": "First invented paragraph. " + WORDS + "\\n\\nSecond invented paragraph."})}</script></head>
+<body><article class="promo"><p>Unrelated promo headline</p></article></body></html>""".encode()
+GLOBAL_PAGE = f"""<html><head><meta property="og:title" content="Invented Global headline | Globalnews.ca">
+<script type="application/ld+json">{json.dumps({
+    "@type": "NewsArticle", "headline": "Invented Global headline", "datePublished": "2026-12-15T20:36:45-05:00",
+    "author": {"@type": "Person", "name": "Staff"}})}</script></head><body>
+<article class="l-article__text js-story-text" aria-label="Article text">
+<p>Invented first paragraph about Moncton. {WORDS}</p><div class="ad"><script>ad()</script></div>
+<p>Invented second paragraph.</p>
+<ul class="l-videoCarousel glide"><li class="c-posts__item">Carousel headline about schools and pronouns</li></ul></article>
+<article class="sidebar-widget__card"><p>Another story teaser</p></article></body></html>""".encode()
+SHORT_PAGE = b"<html><body><article><p>Too short.</p></article></body></html>"
+
+
+class ArticlePageTest(unittest.TestCase):
+    def adapter(self, pages):
+        return ArticlePageRetrieval(FakeFetcher(pages), "ctv")
+
+    def test_ctv_text_comes_from_the_article_body_data_with_its_metadata(self):
+        url = "https://www.ctvnews.ca/atlantic/article/invented/"
+        result = self.adapter({url: CTV_PAGE}).retrieve(url)
+        self.assertTrue(result.complete)
+        self.assertTrue(result.body_text.startswith("First invented paragraph."))
+        self.assertNotIn("promo", result.body_text)
+        self.assertEqual((result.headline, result.published, result.byline),
+                         ("Invented CTV headline", date(2025, 6, 16), "Invented Reporter"))
+
+    def test_global_text_comes_from_the_article_text_block_only(self):
+        url = "https://globalnews.ca/news/1000001/invented/"
+        result = ArticlePageRetrieval(FakeFetcher({url: GLOBAL_PAGE}), "global").retrieve(url)
+        self.assertTrue(result.complete)
+        self.assertIn("Invented second paragraph.", result.body_text)
+        self.assertNotIn("teaser", result.body_text)
+        self.assertNotIn("ad()", result.body_text)
+        self.assertNotIn("Carousel", result.body_text)
+        self.assertEqual(result.published, date(2026, 12, 15))
+        self.assertEqual(result.headline, "Invented Global headline")
+
+    def test_a_page_without_enough_text_is_unreadable(self):
+        url = "https://www.ctvnews.ca/x/"
+        with self.assertRaises(AdapterError) as caught:
+            self.adapter({url: SHORT_PAGE}).retrieve(url)
+        self.assertEqual(caught.exception.error_class, "parser_failure")
+
+    def test_addresses_are_requested_on_the_publishers_main_host(self):
+        self.assertEqual(fetch_address("https://ctvnews.ca/atlantic/article/x/"), "https://www.ctvnews.ca/atlantic/article/x/")
+        self.assertEqual(fetch_address("http://globalnews.ca/news/1/x/"), "https://globalnews.ca/news/1/x/")

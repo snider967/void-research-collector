@@ -15,12 +15,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from html.parser import HTMLParser
 import json
+import re
 from typing import Callable, Protocol
 from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
 
-from .adapters import AdapterError, Candidate, DiscoveryPage
+from .adapters import AdapterError, Candidate, DiscoveryPage, RetrievedText
+from .saved_pages import BLOCKS, MIN_WORDS, SKIP, SavedPageError, _json_ld, read_saved_page
 
 SITEMAP = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
 NEWS = "{http://www.google.com/schemas/sitemap-news/0.9}"
@@ -209,3 +212,122 @@ def _index_urls(data: bytes) -> list[str]:
         if isinstance(url, str) and url.startswith(("https://", "http://")):
             urls.append(url)
     return urls
+
+
+# Article pages (CTV and Global): the text Void screens, kept privately.
+MAIN_HOST = {"ctvnews.ca": "www.ctvnews.ca", "www.globalnews.ca": "globalnews.ca"}
+# The element holding the article's paragraphs, where the page has no article body data.
+TEXT_CONTAINERS = ("l-article__text", "b-article-body", "article-body")
+# Blocks inside the text that are not the article: carousels, related stories, promotions.
+NOT_TEXT_CLASSES = ("carousel", "c-posts", "related", "promo", "newsletter", "c-video", "embed", "readmore")
+SITE_NAMES = re.compile(r"\s+[|\-–]\s+(Globalnews\.ca|Global News|CTV News|CTVNews\.ca)\s*$", re.I)
+
+
+def fetch_address(url: str) -> str:
+    """The address to request: https, on the publisher's main host (saved links drop the www)."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    rebuilt = parts._replace(scheme="https", netloc=MAIN_HOST.get(host, host))
+    return rebuilt.geturl()
+
+
+class _ContainerText(HTMLParser):
+    """Paragraphs inside the first element whose class names a known article text container."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[str] = []
+        self._stack: list[tuple[str, bool]] = []
+        self._inside = 0
+        self._skip = 0
+        self._block: list[str] | None = None
+        self._done = False
+
+    def handle_starttag(self, tag, attrs):
+        if self._done or tag in ("br", "img", "meta", "link", "input", "hr", "source", "wbr"):
+            return
+        classes = (dict(attrs).get("class") or "").split()
+        opens = not self._inside and any(marker in classes for marker in TEXT_CONTAINERS)
+        skip = tag in SKIP or any(c == "ad" or c.startswith(("ad-", "ad_", "c-ad")) or any(
+            marker in c.lower() for marker in NOT_TEXT_CLASSES) for c in classes)
+        self._stack.append((tag, opens, skip))
+        self._inside += opens
+        self._skip += skip
+        if self._inside and tag in BLOCKS and not self._skip:
+            self._flush()
+            self._block = []
+
+    def handle_endtag(self, tag):
+        if self._done or not any(open_tag == tag for open_tag, _, _ in self._stack):
+            return
+        while self._stack:
+            open_tag, opened, skipped = self._stack.pop()
+            self._skip -= skipped
+            if open_tag in BLOCKS:
+                self._flush()
+            if opened:
+                self._inside -= 1
+                self._flush()
+                self._done = True
+            if open_tag == tag:
+                break
+
+    def handle_data(self, data):
+        if self._block is not None and self._inside and not self._skip:
+            self._block.append(data)
+
+    def _flush(self):
+        if self._block is not None:
+            text = " ".join("".join(self._block).split())
+            if text:
+                self.blocks.append(text)
+        self._block = None
+
+
+@dataclass
+class ArticlePageRetrieval:
+    """Download one CTV or Global article page and read its text.
+
+    Text comes from the page's article data (articleBody) or, failing that,
+    from its article text block. Either way it is marked complete only with
+    at least MIN_WORDS words; any other reading is unreadable and the article
+    waits for the researcher. The page itself is never kept.
+    """
+
+    fetcher: Fetcher
+    source_slug: str
+    version: str = "article-pages-v1"
+    network: str = "public_internet"
+
+    def retrieve(self, url: str) -> RetrievedText:
+        data = self.fetcher.get(fetch_address(url), "text/html")
+        markup = data.decode("utf-8", "replace")
+        try:
+            page = read_saved_page("downloaded.html", data)
+        except SavedPageError as error:
+            raise AdapterError("parser_failure", "The page could not be read.") from error
+        body = self._article_body(markup)
+        if len(body.split()) < MIN_WORDS:
+            reader = _ContainerText()
+            try:
+                reader.feed(markup)
+                reader.close()
+            except Exception as error:
+                raise AdapterError("parser_failure", "The page could not be read.") from error
+            body = "\n\n".join(reader.blocks)
+        if len(body.split()) < MIN_WORDS:
+            raise AdapterError("parser_failure", "No article text was found on the page.")
+        headline = SITE_NAMES.sub("", page.title) if page.title else None
+        return RetrievedText(body, True, headline, page.published if page.date_confirmed else None, page.byline)
+
+    @staticmethod
+    def _article_body(markup: str) -> str:
+        scripts = re.findall(r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", markup, re.S | re.I)
+        data = _json_ld(scripts)
+        if data.get("isAccessibleForFree") in (False, "False", "false"):
+            return ""  # a paywalled page is never read around
+        body = data.get("articleBody")
+        if not isinstance(body, str):
+            return ""
+        paragraphs = [" ".join(part.split()) for part in body.replace("\r", "").split("\n")]
+        return "\n\n".join(part for part in paragraphs if part)

@@ -186,3 +186,91 @@ class LiveJobTest(Base):
     def test_only_approved_routes_have_a_switch(self):
         with self.assertRaises(LookupError):
             set_live_route(self.database, "cbc", "article-pages", True)
+
+
+from datetime import date  # noqa: E402
+
+from research_collector.adapters import AdapterError, RetrievedText  # noqa: E402
+from research_collector.live_collection import set_download_scope  # noqa: E402
+from research_collector.retrieval import create_retrieval_job, run_retrieval_step  # noqa: E402
+
+BODY = "Invented article text about a school board in Moncton. " * 10
+
+
+class FakeLiveRetrieval:
+    network = "public_internet"
+    version = "fake-live-v1"
+
+    def __init__(self, failures=None):
+        self.requested = []
+        self.failures = failures or {}
+
+    def retrieve(self, url):
+        self.requested.append(url)
+        if url in self.failures:
+            raise self.failures[url]
+        return RetrievedText(BODY, True, "Invented page headline", date(2025, 7, 1), "Invented Reporter")
+
+
+class LiveRetrievalTest(Base):
+    NB = "https://www.ctvnews.ca/atlantic/new-brunswick/article/invented-a/"
+    OTHER = "https://www.ctvnews.ca/calgary/article/invented-b/"
+    VIDEO = "https://www.ctvnews.ca/atlantic/new-brunswick/video/invented-c/"
+
+    def setUp(self):
+        super().setUp()
+        set_live_route(self.database, "ctv", "sitemap", True)
+        set_live_route(self.database, "ctv", "article-pages", True)
+        LiveJobTest.live_job(self, "ctv", "sitemap", "discover")
+        with closing(connect(self.database)) as connection:
+            job = connection.execute("SELECT MAX(id) FROM collection_jobs").fetchone()[0]
+        # The other link is listed first, so the order below comes from the tier, not discovery order.
+        run_step(self.database, job, FakeLiveDiscovery(
+            [Candidate(self.OTHER), Candidate(self.VIDEO), Candidate(self.NB)]), T0)
+
+    def run_all(self, adapter, key="r1"):
+        job = create_retrieval_job(self.database, "ctv", "article-pages", key, T0, adapter_version=adapter.version,
+                                   mode="live")
+        outcomes = []
+        for _ in range(10):
+            result = run_retrieval_step(self.database, job, adapter, T0)
+            outcomes.append(result.outcome)
+            if result.outcome == "complete":
+                break
+        return outcomes
+
+    def test_only_nb_likely_links_are_downloaded_by_default(self):
+        adapter = FakeLiveRetrieval()
+        self.run_all(adapter)
+        self.assertEqual(adapter.requested, ["https://ctvnews.ca/atlantic/new-brunswick/article/invented-a/"])
+
+    def test_other_links_follow_when_asked_and_videos_never(self):
+        set_download_scope(self.database, "all")
+        adapter = FakeLiveRetrieval()
+        self.run_all(adapter)
+        self.assertEqual([url.split("/")[-2] for url in adapter.requested], ["invented-a", "invented-b"])
+
+    def test_page_metadata_fills_what_the_article_lacks(self):
+        self.run_all(FakeLiveRetrieval())
+        with closing(connect(self.database)) as connection:
+            row = connection.execute(
+                "SELECT headline, published_date, published_date_source, byline, retrieval_state FROM articles "
+                "WHERE canonical_url LIKE '%invented-a/'").fetchone()
+        self.assertEqual(row, ("Invented page headline", "2025-07-01", "extracted", "Invented Reporter",
+                               "text_available"))
+
+    def test_a_missing_or_disallowed_page_is_set_aside_and_the_run_goes_on(self):
+        set_download_scope(self.database, "all")
+        for error_class in ("not_found", "not_allowed"):
+            with self.subTest(error_class=error_class):
+                failing = "https://ctvnews.ca/atlantic/new-brunswick/article/invented-a/"
+                adapter = FakeLiveRetrieval({failing: AdapterError(error_class, "gone")})
+                with closing(connect(self.database)) as connection, connection:
+                    connection.execute("UPDATE articles SET retrieval_state = 'discovered' WHERE source_slug = 'ctv'")
+                outcomes = self.run_all(adapter, key=f"r-{error_class}")
+                self.assertEqual(outcomes[-1], "complete")
+                self.assertEqual(len(adapter.requested), 2)
+                with closing(connect(self.database)) as connection:
+                    state = connection.execute("SELECT retrieval_state FROM articles WHERE canonical_url = ?",
+                                               (failing,)).fetchone()[0]
+                self.assertEqual(state, "retrieval_failed")
