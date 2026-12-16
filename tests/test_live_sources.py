@@ -175,6 +175,28 @@ class ArticlePageTest(unittest.TestCase):
             self.adapter({url: SHORT_PAGE}).retrieve(url)
         self.assertEqual(caught.exception.error_class, "parser_failure")
 
+    def test_a_page_marked_not_free_is_never_read(self):
+        url = "https://globalnews.ca/news/1000002/invented/"
+        page = GLOBAL_PAGE.replace(b'"@type": "NewsArticle"', b'"@type": "NewsArticle", "isAccessibleForFree": false')
+        with self.assertRaises(AdapterError) as caught:
+            ArticlePageRetrieval(FakeFetcher({url: page}), "global").retrieve(url)
+        self.assertEqual(caught.exception.error_class, "not_allowed")
+
+    def test_an_article_route_cannot_follow_a_redirect_to_cbc(self):
+        from research_collector.fetcher import PoliteFetcher, Response
+        from research_collector.live_collection import default_adapter_factory, live_hosts
+        from test_fetcher import FakeSite
+        url = "https://www.ctvnews.ca/atlantic/article/invented/"
+        cbc = "https://www.cbc.ca/news/canada/new-brunswick/invented-1.1"
+        site = FakeSite({url: Response(301, {"Location": cbc}, b"", url), cbc: Response(200, {}, CTV_PAGE, cbc)},
+                        robots=b"User-agent: *\n")
+        fetcher = PoliteFetcher(live_hosts(), transport=site.transport, clock=site.clock, sleep=site.sleep)
+        adapter = default_adapter_factory(fetcher)("ctv", "article-pages", None)
+        with self.assertRaises(AdapterError) as caught:
+            adapter.retrieve(url)
+        self.assertEqual(caught.exception.error_class, "access_denied")
+        self.assertFalse([u for _, u, _ in site.requests if "cbc.ca" in u])
+
     def test_addresses_are_requested_on_the_publishers_main_host(self):
         self.assertEqual(fetch_address("https://ctvnews.ca/atlantic/article/x/"), "https://www.ctvnews.ca/atlantic/article/x/")
         self.assertEqual(fetch_address("http://globalnews.ca/news/1/x/"), "https://globalnews.ca/news/1/x/")

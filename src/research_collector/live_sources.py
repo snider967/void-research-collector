@@ -325,7 +325,7 @@ class ArticlePageRetrieval:
         scripts = re.findall(r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", markup, re.S | re.I)
         data = _json_ld(scripts)
         if data.get("isAccessibleForFree") in (False, "False", "false"):
-            return ""  # a paywalled page is never read around
+            raise AdapterError("not_allowed", "The publisher marks this article as not free, so it was not read.")
         body = data.get("articleBody")
         if not isinstance(body, str):
             return ""

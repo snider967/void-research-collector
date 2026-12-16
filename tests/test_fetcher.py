@@ -23,10 +23,11 @@ Disallow: /
 class FakeSite:
     """Serves fixed responses by URL and records every request and when it was made."""
 
-    def __init__(self, pages, robots=ROBOTS, robots_status=200):
+    def __init__(self, pages, robots=ROBOTS, robots_status=200, robots_location=None):
         self.pages = pages
         self.robots = robots
         self.robots_status = robots_status
+        self.robots_location = robots_location
         self.requests = []
         self.now = 1000.0
 
@@ -38,7 +39,11 @@ class FakeSite:
 
     def transport(self, url, headers, timeout):
         self.requests.append((self.now, url, headers))
+        if url.endswith("/robots.txt") and self.robots_location and url != self.robots_location:
+            return Response(self.robots_status, {"Location": self.robots_location}, b"", url)
         if url.endswith("/robots.txt"):
+            if self.robots_location:
+                return Response(200, {}, self.robots, url)
             return Response(self.robots_status, {}, self.robots if self.robots_status == 200 else b"", url)
         page = self.pages.get(url)
         if page is None:
@@ -200,6 +205,65 @@ class FetcherTest(unittest.TestCase):
                 fetcher(site).get("https://news.example/old")
             self.assertEqual(caught.exception.error_class, error_class)
             self.assertNotIn(target, [url for _, url, _ in site.requests])
+
+    def test_a_redirected_robots_file_is_followed_and_obeyed(self):
+        site = FakeSite({"https://news.example/rss/feed": ok(b"x")}, robots_status=301,
+                        robots_location="https://www.news.example/robots.txt")
+        with self.assertRaises(AdapterError) as caught:
+            fetcher(site).get("https://news.example/rss/feed")
+        self.assertEqual(caught.exception.error_class, "not_allowed")
+        self.assertNotIn("https://news.example/rss/feed", [url for _, url, _ in site.requests])
+
+    def test_a_robots_file_redirected_off_the_route_stops_the_site_for_now(self):
+        site = FakeSite({"https://news.example/a": ok(b"A")}, robots_status=302,
+                        robots_location="https://elsewhere.example/robots.txt")
+        with self.assertRaises(AdapterError) as caught:
+            fetcher(site).get("https://news.example/a")
+        self.assertEqual(caught.exception.error_class, "server_error")
+        self.assertEqual([url for _, url, _ in site.requests], ["https://news.example/robots.txt"])
+
+    def test_after_a_refusal_the_site_is_not_asked_again_this_run(self):
+        pages = {"https://news.example/a": Response(403, {}, b"", "x"), "https://www.news.example/b": ok(b"B")}
+        site = FakeSite(pages)
+        polite = fetcher(site)
+        with self.assertRaises(AdapterError):
+            polite.get("https://news.example/a")
+        asked = len(site.requests)
+        with self.assertRaises(AdapterError) as caught:
+            polite.get("https://www.news.example/b")
+        self.assertEqual(caught.exception.error_class, "access_denied")
+        self.assertEqual(len(site.requests), asked)
+
+    def test_one_site_is_paced_as_one_whatever_its_host_name(self):
+        pages = {"https://news.example/a": ok(b"x"), "https://www.news.example/b": ok(b"x")}
+        site = FakeSite(pages, robots=b"User-agent: *\n")
+        polite = fetcher(site, min_delay=5.0)
+        polite.get("https://news.example/a")
+        polite.get("https://www.news.example/b")
+        times = [when for when, url, _ in site.requests]
+        gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+        self.assertTrue(all(gap >= 5.0 for gap in gaps), gaps)
+
+    def test_a_route_reaches_only_its_own_hosts_even_by_redirect(self):
+        pages = {"https://news.example/old": Response(301, {"Location": "https://www.news.example/new"}, b"", "x"),
+                 "https://www.news.example/new": ok(b"NEW")}
+        site = FakeSite(pages)
+        scoped = fetcher(site).for_hosts({"news.example"})
+        with self.assertRaises(AdapterError) as caught:
+            scoped.get("https://news.example/old")
+        self.assertEqual(caught.exception.error_class, "access_denied")
+        self.assertNotIn("https://www.news.example/new", [url for _, url, _ in site.requests])
+        with self.assertRaises(AdapterError):
+            scoped.get("https://www.news.example/new")
+
+    def test_robots_is_read_again_after_a_day_in_a_long_run(self):
+        site = FakeSite({"https://news.example/a": ok(b"x")})
+        polite = fetcher(site)
+        polite.get("https://news.example/a")
+        site.now += 24 * 3600 + 1
+        polite.get("https://news.example/a")
+        robots_reads = [url for _, url, _ in site.requests if url.endswith("robots.txt")]
+        self.assertEqual(len(robots_reads), 2)
 
     def test_oversized_answers_are_refused(self):
         site = FakeSite({"https://news.example/a": ok(b"x" * 101)})

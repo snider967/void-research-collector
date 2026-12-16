@@ -345,7 +345,7 @@ def live_panel(csrf: str, switches, scope: str, running: bool, lanes, lane_names
         rows.append(f"<tr><td>{escape(label)}</td><td>{'On' if on else 'Off'}</td><td>{button}</td></tr>")
     lane_lines = "".join(
         f"<li><strong>{escape(lane_names[lane])}:</strong> {escape(LANE_STATES.get(status.state, status.state))}"
-        f"{' · ' + str(status.steps) + ' steps' if status.steps else ''}"
+        f"{' · ' + str(status.steps) + ' pages read this run' if status.steps else ''}"
         f"{' · ' + escape(status.message) if status.message else ''}</li>"
         for lane, status in lanes.items())
     count_rows = []

@@ -79,6 +79,7 @@ LANE_NAMES = {"ctv": "CTV News", "global": "Global News", "commoncrawl": "Common
 CC_PATTERNS = {"global": "globalnews.ca/news/*", "ctv": "*.ctvnews.ca", "cbc": "www.cbc.ca/news/canada/new-brunswick/*"}
 CC_RERUN_DAYS = 30
 MAX_JOB_PAGES = 10_000_000
+BLOCKED = object()  # _job_for: the route's last job was refused by the site
 
 
 @dataclass
@@ -94,17 +95,26 @@ def default_adapter_factory(fetcher):
     )
     from .rss import CbcRssDiscovery
 
+    from .live_sources import CC_HOSTS, CTV_HOSTS, GLOBAL_HOSTS
+    from .rss import FEED_HOSTS
+
+    publisher = {"ctv": fetcher.for_hosts(CTV_HOSTS), "global": fetcher.for_hosts(GLOBAL_HOSTS)}
+    index, feed = fetcher.for_hosts(CC_HOSTS), fetcher.for_hosts(FEED_HOSTS)
+
     def factory(source: str, key: str, window_start: str | None):
+        # Each route reaches only its own hosts, even by redirect: a CTV page
+        # that redirects to cbc.ca is refused, as CBC articles stay off.
         if key == "sitemap":
-            return CtvSitemapDiscovery(fetcher, date.fromisoformat(window_start) if window_start else CTV_FIRST_DAY)
+            return CtvSitemapDiscovery(publisher["ctv"],
+                                       date.fromisoformat(window_start) if window_start else CTV_FIRST_DAY)
         if key == "news-sitemap":
-            return GlobalNewsSitemapDiscovery(fetcher)
+            return GlobalNewsSitemapDiscovery(publisher["global"])
         if key == "article-pages":
-            return ArticlePageRetrieval(fetcher, source)
+            return ArticlePageRetrieval(publisher[source], source)
         if key == "common-crawl-index":
-            return CommonCrawlDiscovery(fetcher, CC_PATTERNS[source])
+            return CommonCrawlDiscovery(index, CC_PATTERNS[source])
         if key == "rss-new-brunswick":
-            return CbcRssDiscovery(fetch=lambda url: fetcher.get(url, "application/rss+xml, application/xml"))
+            return CbcRssDiscovery(fetch=lambda url: feed.get(url, "application/rss+xml, application/xml"))
         raise LookupError(f"no live adapter for {source}/{key}")
     return factory
 
@@ -133,6 +143,7 @@ class LiveCollector:
         self._status = {lane: LaneStatus() for lane in LANES}
         self._lock = threading.Lock()
         self._discovery_done: set[tuple[str, str]] = set()
+        self._adapters: dict = {}
 
     # Control, from the Collect page.
     def running(self) -> bool:
@@ -143,6 +154,7 @@ class LiveCollector:
             return False
         self._stop.clear()
         self._discovery_done.clear()
+        self._adapters.clear()
         if self.fetcher is not None and hasattr(self.fetcher, "start_run"):
             self.fetcher.start_run()  # robots.txt is read again for this run
         from .jobs import recover_interrupted
@@ -189,6 +201,10 @@ class LiveCollector:
                 if route in finished or self._stop.is_set():
                     continue
                 job_id = self._job_for(route)
+                if job_id is BLOCKED:
+                    finished[route] = self._refusal(route)
+                    self._discovery_finished(route)
+                    continue
                 if job_id is None:
                     if route[1] != "article-pages" or self._sources_discovery_done(route[0]):
                         finished[route] = ""
@@ -214,8 +230,16 @@ class LiveCollector:
             self._pause_active(routes)
             self._set(lane, "stopped by you", "Stopped. Press Start to carry on where it left off.")
             return
-        problems = [f"{key}: {message}" for (_, key), message in finished.items() if message]
+        problems = [f"{ROUTE_LABELS[route]}: {message}" for route, message in finished.items() if message]
         self._set(lane, "stopped" if problems else "finished", "; ".join(problems) or "Done for now.")
+
+    def _refusal(self, route) -> str:
+        from .permissions import find_route
+        with closing(connect(self.database)) as connection:
+            detail = connection.execute(
+                "SELECT error_detail FROM collection_jobs WHERE route_id = ? ORDER BY id DESC LIMIT 1",
+                (find_route(connection, *route).id,)).fetchone()[0]
+        return (detail or "The site refused access.") + " Switch the route off and on to try again."
 
     def _sources_discovery_done(self, source: str) -> bool:
         with closing(connect(self.database)) as connection:
@@ -236,7 +260,12 @@ class LiveCollector:
         with closing(connect(self.database)) as connection:
             job = load_job(connection, job_id)
             window = connection.execute("SELECT window_start FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()[0]
-        adapter = self.adapter_factory(route[0], route[1], window)
+        # One adapter per route and window for the whole run, so what it learns
+        # (Common Crawl's crawl list and page counts) is not fetched again.
+        cache_key = (route, window)
+        adapter = self._adapters.get(cache_key)
+        if adapter is None:
+            adapter = self._adapters[cache_key] = self.adapter_factory(route[0], route[1], window)
         now = self.now()
         if route[1] == "article-pages":
             from .retrieval import run_retrieval_step
@@ -258,6 +287,18 @@ class LiveCollector:
             latest = connection.execute(
                 "SELECT id, state, window_end, updated_at FROM collection_jobs WHERE route_id = ? "
                 "ORDER BY id DESC LIMIT 1", (found.id,)).fetchone()
+            if latest and latest[1] == "restricted":
+                switched_on = connection.execute("SELECT updated_at FROM settings WHERE key = ?",
+                                                 (switch_key(source, key),)).fetchone()[0]
+                if latest[3] >= switched_on:
+                    return BLOCKED  # a refusal stands until Void switches the route off and on again
+                if key == "article-pages":  # switched on again: the refused articles may be tried once more
+                    from .articles import set_state
+                    for (article_id,) in connection.execute(
+                            "SELECT id FROM articles WHERE project_id = 1 AND source_slug = ? "
+                            "AND retrieval_state = 'retrieval_blocked'", (source,)).fetchall():
+                        set_state(connection, article_id, found, "retrieval_pending",
+                                  "Void switched the route on again.", iso(now))
             if latest and latest[1] in ACTIVE_JOB_STATES:
                 if latest[1] == "paused":
                     connection.execute("UPDATE collection_jobs SET state = 'queued', updated_at = ? WHERE id = ?",
@@ -306,7 +347,7 @@ class LiveCollector:
 
 
 ROUTE_LABELS = {
-    ("ctv", "sitemap"): "CTV News: find links in CTV's daily sitemaps (from about November 2024)",
+    ("ctv", "sitemap"): "CTV News: find links in CTV's daily sitemaps (from November 2024; few links before mid-2025)",
     ("ctv", "article-pages"): "CTV News: download article text",
     ("global", "news-sitemap"): "Global News: find links in the news sitemap (the last two days or so)",
     ("global", "article-pages"): "Global News: download article text",

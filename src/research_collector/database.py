@@ -279,7 +279,7 @@ def iso(moment: datetime) -> str:
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(path, timeout=5)
+    connection = sqlite3.connect(path, timeout=30)  # the live lanes and the pages share the file
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
 
@@ -844,8 +844,10 @@ def upgrade_to_v10(connection: sqlite3.Connection) -> None:
 # table is filled only here and cannot be edited, so the list can only grow
 # through a reviewed migration. A permission can still be revoked at any time.
 # collection_runs is rebuilt so live runs can be recorded beside synthetic ones.
-# articles.download_tier orders downloads: 0 New Brunswick likely, 1 other,
-# 2 video or non-article pages.
+# articles.download_tier orders downloads: 0 New Brunswick likely, or a link
+# Void added herself (every article before schema 11, and any added by hand
+# since), 1 other, 2 video or non-article pages. Discovery sets the tier of
+# the links it finds.
 LIVE_DECISION_EVIDENCE = "docs/decisions/2026-12-15-automated-retrieval-where-allowed.md"
 LIVE_DECISION_BASIS = (
     "Client decision (Void, relayed by Vivian, 2026-12-15): automated collection approved where the UNB "
@@ -894,7 +896,7 @@ SCHEMA_V11 = (
     "INSERT INTO collection_runs_v11 SELECT id, project_id, mode, adapter_version, created_at FROM collection_runs",
     "DROP TABLE collection_runs",
     "ALTER TABLE collection_runs_v11 RENAME TO collection_runs",
-    "ALTER TABLE articles ADD COLUMN download_tier INTEGER NOT NULL DEFAULT 1 CHECK (download_tier IN (0, 1, 2))",
+    "ALTER TABLE articles ADD COLUMN download_tier INTEGER NOT NULL DEFAULT 0 CHECK (download_tier IN (0, 1, 2))",
     "CREATE INDEX articles_download_queue ON articles (source_slug, retrieval_state, download_tier, id)",
 )
 

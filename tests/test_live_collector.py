@@ -1,12 +1,13 @@
 """The background collector's lanes, run synchronously with invented adapters. No network."""
 
 from contextlib import closing
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from research_collector.adapters import AdapterError, Candidate, DiscoveryPage, RetrievedText
+from research_collector.articles import add_manual_url
 from research_collector.database import connect, initialize
 from research_collector.live_collection import LiveCollector, set_live_route
 
@@ -85,7 +86,28 @@ class LaneTest(unittest.TestCase):
         status = collector.status()["ctv"]
         self.assertEqual(status.state, "stopped")
         self.assertIn("Refused", status.message)
+        self.assertIn("CTV News: download article text", status.message)
+        self.assertNotIn("article-pages", status.message)
         self.assertEqual(len([e for e in self.log if e[0] == "retrieve"]), 1)  # no retry around a block
+
+    def test_a_blocked_route_stays_stopped_until_switched_off_and_on(self):
+        set_live_route(self.database, "ctv", "article-pages", True, now=T0 - timedelta(hours=1))
+        add_manual_url(self.database, "ctv", NB)
+        collector = self.collector(retrieval_error=AdapterError("access_denied", "Refused."))
+        collector.run_lane("ctv")
+        collector.run_lane("ctv")  # pressing Start again does not ask the site again
+        self.assertEqual(len([e for e in self.log if e[0] == "retrieve"]), 1)
+        self.assertIn("Refused", collector.status()["ctv"].message)
+        set_live_route(self.database, "ctv", "article-pages", False, now=T0 + timedelta(hours=1))
+        set_live_route(self.database, "ctv", "article-pages", True, now=T0 + timedelta(hours=1))
+        collector.run_lane("ctv")
+        self.assertEqual(len([e for e in self.log if e[0] == "retrieve"]), 2)
+
+    def test_links_void_adds_by_hand_are_downloaded_by_default(self):
+        set_live_route(self.database, "ctv", "article-pages", True)
+        add_manual_url(self.database, "ctv", OTHER)  # no New Brunswick hint, but Void chose it
+        self.collector().run_lane("ctv")
+        self.assertIn(("retrieve", "https://ctvnews.ca/calgary/article/invented-b/"), self.log)
 
     def test_the_next_run_starts_the_day_before_the_last_finished_day(self):
         set_live_route(self.database, "ctv", "sitemap", True)

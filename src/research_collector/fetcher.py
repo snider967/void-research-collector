@@ -11,6 +11,11 @@ Conditions it enforces, from docs/decisions/2026-12-15-automated-retrieval-where
   them and are checked against robots.txt like any other address;
 - no cookies, logins, proxies or retries around a block: 401 and 403 stop.
 
+A site is its registered domain, so www.ctvnews.ca and atlantic.ctvnews.ca
+share one lock and one pace. robots.txt is read per host, at the start of each
+run and again when a day old. After a 401 or 403 the site is not asked again
+in that run. Each route sees only its own hosts (``for_hosts``).
+
 Different sites have separate locks, so CTV, Global, CBC and Common Crawl can
 run side by side while each one sees a single, slow visitor.
 """
@@ -124,12 +129,34 @@ def _matches(pattern: str, path: str) -> bool:
     return re.match(expression + ("$" if anchored else ""), path) is not None
 
 
+ROBOTS_MAX_AGE = 24 * 3600.0  # RFC 9309: a cached robots.txt is used for at most a day
+MAX_ROBOTS_REDIRECTS = 5
+
+
+def site_of(host: str) -> str:
+    """The site a host belongs to: www.ctvnews.ca and atlantic.ctvnews.ca are both ctvnews.ca."""
+    return ".".join(host.split(".")[-2:])
+
+
 @dataclass
 class _Site:
     lock: threading.Lock = field(default_factory=threading.Lock)
-    robots: Robots | None = None
+    robots: dict = field(default_factory=dict)  # host -> (Robots, read at)
+    crawl_delay: float | None = None
     last_request: float | None = None
     slowdown: float = 1.0
+    blocked: str | None = None
+
+
+class _Scoped:
+    """The fetcher as one route sees it: only that route's hosts, sharing the sites' pacing."""
+
+    def __init__(self, fetcher: PoliteFetcher, hosts) -> None:
+        self.fetcher = fetcher
+        self.hosts = frozenset(hosts) & fetcher.hosts
+
+    def get(self, url: str, accept: str = "text/html, application/xml;q=0.9") -> bytes:
+        return self.fetcher.get(url, accept, hosts=self.hosts)
 
 
 class PoliteFetcher:
@@ -146,13 +173,17 @@ class PoliteFetcher:
         self._guard = threading.Lock()
 
     def start_run(self) -> None:
-        """A new run reads every site's robots.txt again and forgets earlier slow-downs."""
+        """A new run reads every site's robots.txt again and forgets earlier slow-downs and refusals."""
         with self._guard:
             self._sites.clear()
 
-    def get(self, url: str, accept: str = "text/html, application/xml;q=0.9") -> bytes:
+    def for_hosts(self, hosts) -> _Scoped:
+        return _Scoped(self, hosts)
+
+    def get(self, url: str, accept: str = "text/html, application/xml;q=0.9", *, hosts=None) -> bytes:
+        allowed = self.hosts if hosts is None else frozenset(hosts) & self.hosts
         for _ in range(MAX_REDIRECTS + 1):
-            response = self._request(url, accept)
+            response = self._request(url, accept, allowed)
             if 300 <= response.status < 400:
                 location = response.headers.get("Location") or response.headers.get("location")
                 if not location:
@@ -162,40 +193,58 @@ class PoliteFetcher:
             return response.body
         raise AdapterError("invalid_data", "The site redirected too many times.")
 
-    def _request(self, url: str, accept: str) -> Response:
+    def _request(self, url: str, accept: str, allowed) -> Response:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
-        if parts.scheme != "https" or host not in self.hosts:
+        if parts.scheme != "https" or host not in allowed:
             raise AdapterError("access_denied", "The address is not on this route's site, so it was not opened.")
         with self._guard:
-            site = self._sites.setdefault(host, _Site())
+            site = self._sites.setdefault(site_of(host), _Site())
         with site.lock:  # one request at a time per site
-            if site.robots is None:
-                site.robots = self._read_robots(site, parts.scheme, host)
-            if site.robots.refused:
-                raise AdapterError("access_denied", "The site refused to share its robots.txt. The route was stopped.")
+            if site.blocked:
+                raise AdapterError("access_denied", site.blocked)
+            cached = site.robots.get(host)
+            if cached is None or self.clock() - cached[1] > ROBOTS_MAX_AGE:
+                robots = self._read_robots(site, host)
+                site.robots[host] = (robots, self.clock())
+                if robots.crawl_delay:
+                    site.crawl_delay = max(site.crawl_delay or 0.0, robots.crawl_delay)
+            else:
+                robots = cached[0]
+            if robots.refused:
+                site.blocked = "The site refused to share its robots.txt. The route was stopped."
+                raise AdapterError("access_denied", site.blocked)
             path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-            if not site.robots.allowed(path):
+            if not robots.allowed(path):
                 raise AdapterError("not_allowed", "The site's robots.txt does not allow this address, so it was not opened.")
             response = self._paced(site, url, accept)
-        self._check(site, response)
+            self._check(site, response)
         return response
 
-    def _read_robots(self, site: _Site, scheme: str, host: str) -> Robots:
-        response = self._paced(site, f"{scheme}://{host}/robots.txt", "text/plain")
-        if response.status == 200:
-            return Robots.parse(response.body[: self.max_bytes])
-        if response.status in (401, 403):
-            return Robots(refused=True)
-        if response.status >= 500 or response.status == 429:
-            site.robots = None
-            raise AdapterError("server_error", "The site's robots.txt could not be read just now.")
-        return Robots()  # no robots.txt: no rules
+    def _read_robots(self, site: _Site, host: str) -> Robots:
+        url = f"https://{host}/robots.txt"
+        for _ in range(MAX_ROBOTS_REDIRECTS + 1):
+            response = self._paced(site, url, "text/plain")
+            if 300 <= response.status < 400:
+                target = urljoin(url, response.headers.get("Location") or response.headers.get("location") or "")
+                parts = urlsplit(target)
+                if parts.scheme != "https" or (parts.hostname or "").lower() not in self.hosts:
+                    raise AdapterError("server_error", "The site's robots.txt moved somewhere the app may not read.")
+                url = target
+                continue
+            if response.status == 200:
+                return Robots.parse(response.body[: self.max_bytes])
+            if response.status in (401, 403):
+                return Robots(refused=True)
+            if response.status >= 500 or response.status == 429:
+                raise AdapterError("server_error", "The site's robots.txt could not be read just now.")
+            return Robots()  # no robots.txt: no rules
+        raise AdapterError("server_error", "The site's robots.txt redirected too many times.")
 
     def _paced(self, site: _Site, url: str, accept: str) -> Response:
         delay = self.min_delay
-        if site.robots is not None and site.robots.crawl_delay:
-            delay = max(delay, min(site.robots.crawl_delay, MAX_CRAWL_DELAY))
+        if site.crawl_delay:
+            delay = max(delay, min(site.crawl_delay, MAX_CRAWL_DELAY))
         delay *= site.slowdown
         if site.last_request is not None:
             wait = site.last_request + delay - self.clock()
@@ -224,7 +273,8 @@ class PoliteFetcher:
             raise AdapterError("rate_limited", "The site asked the app to slow down.",
                                float(retry) if retry and retry.isdigit() else None)
         if status in (401, 403):
-            raise AdapterError("access_denied", "The site refused the request. The route was stopped; nothing was bypassed.")
+            site.blocked = "The site refused the request. The route was stopped; nothing was bypassed."
+            raise AdapterError("access_denied", site.blocked)
         if status in (404, 410):
             raise AdapterError("not_found", "The page is no longer on the site.")
         if status >= 500:
