@@ -874,7 +874,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
             )
         return f"""<section id="sources-routes" aria-labelledby="routes-title">
 <h2 id="routes-title">Sources, permissions and coverage</h2>
-<p>Internet routes stay off in this build until route-specific guidance is recorded.</p>
+<p>Approved internet routes run only when you turn them on in Collect. The others stay off.</p>
 <div class='table-wrap'><table><thead><tr><th scope="col">Source</th><th scope="col">Route</th><th scope="col">Access</th>
 <th scope="col">Permission</th><th scope="col">Study months searched</th></tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div>

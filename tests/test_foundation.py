@@ -262,6 +262,9 @@ class FoundationTest(unittest.TestCase):
         self.assertIn("Permitted for saving links. Other uses waiting for guidance", page)
         self.assertIn("Not run:", page)
         self.assertIn("does not show that every article", page)
+        # Routes are approved now (schema 11); they run only when switched on.
+        self.assertNotIn("until route-specific guidance is recorded", page)
+        self.assertIn("run only when you turn them on in Collect", page)
         self.assertNotIn("Sample source", page.split("Study sources")[1].split("</section>")[0])
 
     def test_v1_upgrade_keeps_foundation_records(self):
