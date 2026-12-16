@@ -336,6 +336,10 @@ class LiveCollector:
                     (found.id,)).fetchone()[0]
                 if recent and datetime.fromisoformat(recent) > now - timedelta(days=CC_RERUN_DAYS):
                     return None
+                from .live_sources import STUDY_START
+                # A pass searches the index's captures from the study start on, so it
+                # counts towards every study month on the Sources page.
+                window = (STUDY_START.isoformat(), self.today().isoformat())
             run_id = connection.execute(
                 "INSERT INTO collection_runs (project_id, mode, adapter_version, created_at) VALUES (1, 'live', ?, ?)",
                 (f"{source}-{key}", iso(now))).lastrowid

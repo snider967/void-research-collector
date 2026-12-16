@@ -8,6 +8,7 @@ import unittest
 
 from research_collector.adapters import AdapterError, Candidate, DiscoveryPage, RetrievedText
 from research_collector.articles import add_manual_url
+from research_collector.coverage import coverage_matrix
 from research_collector.database import connect, initialize
 from research_collector.live_collection import LiveCollector, set_live_route
 
@@ -75,6 +76,17 @@ class LaneTest(unittest.TestCase):
             set_live_route(self.database, "ctv", key, True)
         self.collector(pages=((), (), (NB,))).run_lane("ctv")  # the link turns up on the third page
         self.assertIn(("retrieve", "https://ctvnews.ca/atlantic/new-brunswick/article/invented-a/"), self.log)
+
+    def test_finished_passes_count_towards_coverage_by_month(self):
+        set_live_route(self.database, "ctv", "common-crawl-index", True)
+        set_live_route(self.database, "ctv", "sitemap", True)
+        self.collector().run_lane("commoncrawl")
+        self.collector().run_lane("ctv")
+        status = {(cell.route_key, cell.month): cell.status
+                  for cell in coverage_matrix(self.database, date(2026, 12, 16)) if cell.source_slug == "ctv"}
+        self.assertEqual(status["common-crawl-index", "2023-01"], "pass_complete")  # the index reaches back to 2023
+        self.assertEqual(status["sitemap", "2024-12"], "pass_complete")
+        self.assertEqual(status["sitemap", "2024-10"], "not_run")  # before CTV's first sitemap
 
     def test_routes_switched_off_are_not_run(self):
         set_live_route(self.database, "ctv", "sitemap", True)
