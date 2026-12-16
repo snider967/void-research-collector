@@ -23,7 +23,9 @@ import sqlite3
 
 from .adapters import AdapterError, DiscoveryAdapter, DiscoveryPage, unexpected
 from .articles import allowed_hosts, clean_title, identify_article
+from .priority import download_tier
 from .database import ACTIVE_JOB_STATES, connect, iso
+from .live_collection import live_route_on
 from .permissions import OperationNotPermitted, require, route_by_id
 from .urls import InvalidUrl, normalize_url
 
@@ -140,13 +142,15 @@ def claim(
             return StepResult("failed", load_job(connection, job_id))
         try:
             require(connection, route, *operations)
-            if adapter_network != "none" or route.network != "none":
-                raise LookupError
+            if adapter_network != route.network:
+                raise LookupError("Network collection is not available in this build for this route.")
+            if route.network != "none" and not live_route_on(connection, route.source_slug, route.route_key):
+                raise LookupError("This route is switched off. Turn it on in Collect to use it.")
         except (OperationNotPermitted, LookupError) as error:
             detail = (
                 f"{error.decision.operation} permission is {error.decision.state} for this route."
                 if isinstance(error, OperationNotPermitted)
-                else "Network collection is not available in this build."
+                else str(error.args[0])
             )
             finish(connection, job, "restricted", stamp, error_class="permission_pending", detail=detail)
             return StepResult("restricted", load_job(connection, job_id))
@@ -230,9 +234,13 @@ def _save_page(database, job, route, owner, now, page, hosts) -> StepResult:
             ).fetchone()
             if exists:
                 continue
-            article_id, _, _ = identify_article(
+            article_id, _, created = identify_article(
                 connection, route, normalized, candidate.url, title, "discovery", "discovered", stamp,
             )
+            tier = download_tier(normalized, title)
+            connection.execute(
+                "UPDATE articles SET download_tier = ? WHERE id = ?" if created else
+                "UPDATE articles SET download_tier = MIN(download_tier, ?) WHERE id = ?", (tier, article_id))
             hint = getattr(candidate, "published_hint", None)
             if isinstance(hint, date):
                 connection.execute(

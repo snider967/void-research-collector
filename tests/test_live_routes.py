@@ -120,3 +120,69 @@ class ApprovedRoutePermissionTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+from research_collector.adapters import Candidate, DiscoveryPage, SampleDiscovery  # noqa: E402
+from research_collector.jobs import create_job, run_step  # noqa: E402
+from research_collector.live_collection import set_live_route  # noqa: E402
+
+
+class FakeLiveDiscovery:
+    network = "public_internet"
+    version = "fake-live-v1"
+
+    def __init__(self, candidates):
+        self.candidates = candidates
+        self.calls = 0
+
+    def discover(self, checkpoint):
+        self.calls += 1
+        return DiscoveryPage(tuple(self.candidates), None)
+
+
+class LiveJobTest(Base):
+    def live_job(self, source, key, name="live-1"):
+        route = self.route(source, key)
+        with closing(connect(self.database)) as connection, connection:
+            run = connection.execute("INSERT INTO collection_runs (project_id, mode, adapter_version, created_at) "
+                                     "VALUES (1, 'live', 'fake-live-v1', ?)", (iso(T0),)).lastrowid
+            return create_job(connection, run, route.id, name, T0)
+
+    def test_an_approved_route_is_off_until_switched_on(self):
+        adapter = FakeLiveDiscovery([])
+        result = run_step(self.database, self.live_job("ctv", "sitemap"), adapter, T0)
+        self.assertEqual(result.outcome, "restricted")
+        self.assertIn("switched off", result.job.error_detail)
+        self.assertEqual(adapter.calls, 0)
+
+    def test_a_switched_on_route_saves_links_with_their_download_tier(self):
+        set_live_route(self.database, "ctv", "sitemap", True)
+        adapter = FakeLiveDiscovery([
+            Candidate("https://www.ctvnews.ca/atlantic/new-brunswick/article/invented-council-story/"),
+            Candidate("https://www.ctvnews.ca/calgary/article/invented-calgary-story/"),
+            Candidate("https://www.ctvnews.ca/atlantic/new-brunswick/video/invented-clip/"),
+        ])
+        result = run_step(self.database, self.live_job("ctv", "sitemap"), adapter, T0)
+        self.assertEqual(result.outcome, "complete")
+        with closing(connect(self.database)) as connection:
+            tiers = dict(connection.execute("SELECT canonical_url, download_tier FROM articles WHERE source_slug = 'ctv'"))
+        self.assertEqual(sorted(tiers.values()), [0, 1, 2])
+        self.assertEqual(tiers["https://ctvnews.ca/atlantic/new-brunswick/article/invented-council-story/"], 0)
+
+    def test_switching_off_stops_a_queued_job(self):
+        set_live_route(self.database, "ctv", "sitemap", True)
+        job = self.live_job("ctv", "sitemap")
+        set_live_route(self.database, "ctv", "sitemap", False)
+        adapter = FakeLiveDiscovery([])
+        self.assertEqual(run_step(self.database, job, adapter, T0).outcome, "restricted")
+        self.assertEqual(adapter.calls, 0)
+
+    def test_an_offline_adapter_cannot_run_on_a_live_route_or_the_reverse(self):
+        set_live_route(self.database, "ctv", "sitemap", True)
+        offline = SampleDiscovery()
+        self.assertEqual(run_step(self.database, self.live_job("ctv", "sitemap"), offline, T0).outcome, "restricted")
+        self.assertEqual(offline.calls, 0)
+
+    def test_only_approved_routes_have_a_switch(self):
+        with self.assertRaises(LookupError):
+            set_live_route(self.database, "cbc", "article-pages", True)
