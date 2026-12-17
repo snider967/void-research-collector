@@ -188,6 +188,21 @@ class LaneTest(unittest.TestCase):
             states = {state for (state,) in connection.execute("SELECT retrieval_state FROM articles")}
             self.assertTrue(states and states <= {"discovered", "metadata_available"}, states)
 
+    def test_a_full_disk_stops_the_lane_with_a_plain_message(self):
+        import sqlite3
+        set_live_route(self.database, "ctv", "sitemap", True)
+        collector = self.collector()
+
+        for message in ("database or disk is full", "disk I/O error"):  # macOS's ENOSPC, and a failed write
+            def full(*args):
+                raise sqlite3.OperationalError(message)
+            collector._step = full
+            collector.run_lane("ctv")
+            status = collector.status()["ctv"]
+            self.assertEqual(status.state, "stopped")
+            self.assertIn("it may be full", status.message)
+            self.assertIn("Nothing was lost", status.message)
+
     def test_stop_also_stops_the_fetcher(self):
         from research_collector.adapters import RunStopped
         from research_collector.fetcher import PoliteFetcher

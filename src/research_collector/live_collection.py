@@ -186,6 +186,10 @@ class LiveCollector:
             self._run_lane(lane)
         except Exception as error:  # a defect must not stop the other lanes or the app
             log_error(self.database, error)
+            if isinstance(error, sqlite3.OperationalError) and ("full" in str(error) or "disk I/O" in str(error)):
+                self._set(lane, "stopped", "The disk could not be written to; it may be full. Nothing was lost. "
+                                           "Free some space, then press Start to carry on.")
+                return
             self._set(lane, "stopped", "An unexpected problem stopped this site. Nothing was lost; "
                                        "the details are in the error log.")
 
