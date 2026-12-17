@@ -7,8 +7,8 @@ was asleep, it runs one catch-up pass when the app next opens or wakes, never
 one per missed day, and says so on the Overview page.
 
 A pass checks every saved article against the criteria and looks for
-duplicates. It never makes a screening decision. Publisher routes are off in
-this build, so a pass does not search publishers for new articles yet.
+duplicates. It never makes a screening decision, and it never searches for new
+articles: collection runs only after Void presses Start on Collect.
 """
 
 from __future__ import annotations
@@ -141,7 +141,8 @@ def run_pass(database: Path, trigger: str, due_at: datetime | None = None) -> Pa
                        f"{report.near_proposed} possible near cop{'y' if report.near_proposed == 1 else 'ies'} found. "
                        + (f"{report.exact_proposed} exact cop{'y has' if report.exact_proposed == 1 else 'ies have'} "
                           "dates far apart and need a check on Duplicates. " if report.exact_proposed else "") +
-                       "Publisher routes are off, so no new articles were searched for. No decisions were made.")
+                       "A pass does not search for new articles; that happens only when you press Start on Collect. "
+                       "No decisions were made.")
             outcome = "complete"
         except Exception as error:  # the row must always be closed, or the pass shows as running forever
             log_error(database, error)

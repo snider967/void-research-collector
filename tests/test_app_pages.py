@@ -125,6 +125,7 @@ class SettingsPageTest(PageTest):
         self.assertIn("A scheduled pass was missed while the app was closed. It ran once when the app opened", page)
         self.assertNotIn("A scheduled pass is due", page)
         self.assertIn("Catch-up after the app was closed", self.page("/settings"))
+        self.assertNotIn("routes are off", self.page("/settings"))
 
     def test_catch_up_note_is_only_for_the_day_it_ran(self):
         from research_collector.app_screens import same_local_day

@@ -281,6 +281,9 @@ class ScheduleTest(unittest.TestCase):
     def test_manual_pass(self):
         result = run_pass(self.database, "manual")
         self.assertEqual(result.outcome, "complete")
+        # Since 0.7.0 the routes can be on, so the summary must not say they are off.
+        self.assertNotIn("routes are off", result.summary)
+        self.assertIn("press Start on Collect", result.summary)
 
     def test_an_unexpected_error_still_closes_the_pass(self):
         with patch("research_collector.research.assessment.assess_all", side_effect=LookupError("gone")):

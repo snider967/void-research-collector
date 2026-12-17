@@ -167,7 +167,7 @@ If a pass is missed, one catch-up pass runs when the app next opens.</p>
 {next_line}
 {_form("/settings/run-pass", csrf, {}, "Run a pass now", "secondary")}
 <p class="muted small">A pass checks every saved article and looks for duplicates. It never makes a screening decision.
-Publisher routes are off in this build, so a pass does not search publishers yet.</p>
+It does not search for new articles; that happens only when you press Start on Collect.</p>
 <h3>Recent passes</h3>{f"<ul class='plain small'>{passes_rows}</ul>" if passes_rows else "<p class='muted small'>No passes yet.</p>"}
 </section>
 <section id="backups" aria-labelledby="auto-title"><h2 id="auto-title">Backups</h2>
