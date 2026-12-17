@@ -21,7 +21,7 @@ from pathlib import Path
 import random
 import sqlite3
 
-from .adapters import AdapterError, DiscoveryAdapter, DiscoveryPage, unexpected
+from .adapters import AdapterError, DiscoveryAdapter, DiscoveryPage, RunStopped, unexpected
 from .articles import allowed_hosts, clean_title, identify_article
 from .priority import download_tier
 from .database import ACTIVE_JOB_STATES, connect, iso
@@ -180,6 +180,8 @@ def run_step(
     try:
         page = adapter.discover(job.checkpoint)
         _validate_page(page, job)
+    except RunStopped:
+        return _stopped(database, job, owner, now)
     except AdapterError as error:
         return _record_failure(database, job, owner, now, rng, error)
     except Exception as error:  # an adapter defect must not leave the job running
@@ -190,6 +192,13 @@ def run_step(
     except sqlite3.Error:
         release(database, job_id, owner, now)
         raise
+
+
+def _stopped(database: Path, job: Job, owner: str, now: datetime) -> StepResult:
+    """Stop came before the request was sent: the job goes back to the queue unchanged, to be paused."""
+    release(database, job.id, owner, now)
+    with closing(connect(database)) as connection:
+        return StepResult("discarded", load_job(connection, job.id))
 
 
 def _validate_page(page: DiscoveryPage, job: Job) -> None:

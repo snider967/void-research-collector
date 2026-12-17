@@ -44,6 +44,10 @@ class AdapterError(Exception):
         self.retry_after = retry_after
 
 
+class RunStopped(Exception):
+    """The researcher pressed Stop before the request was sent. Not a failure: the step is simply not done."""
+
+
 class DiscoveryAdapter(Protocol):
     version: str
     network: str

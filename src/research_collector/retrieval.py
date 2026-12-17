@@ -26,11 +26,11 @@ from pathlib import Path
 import random
 import sqlite3
 
-from .adapters import AdapterError, RetrievalAdapter, RetrievedText, unexpected
+from .adapters import AdapterError, RetrievalAdapter, RetrievedText, RunStopped, unexpected
 from .articles import normalize_text, set_state, store_version
 from .database import connect, iso
 from .jobs import (
-    RESTRICTING, TRANSIENT, StepResult, backoff_delay, claim, create_job, finish, load_job, owned, release,
+    RESTRICTING, TRANSIENT, StepResult, _stopped, backoff_delay, claim, create_job, finish, load_job, owned, release,
 )
 from .live_collection import download_tiers
 from .permissions import find_route
@@ -124,6 +124,8 @@ def run_retrieval_step(
         body = normalize_text(result.body_text)
         if not body.strip():
             raise AdapterError("parser_failure", "No article text was found.")
+    except RunStopped:
+        return _stopped(database, job, owner, now)
     except AdapterError as error:
         failure = error
     except Exception as error:  # an adapter defect must not leave the job running

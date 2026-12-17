@@ -167,6 +167,8 @@ class LiveCollector:
 
     def stop(self) -> None:
         self._stop.set()
+        if self.fetcher is not None and hasattr(self.fetcher, "stop_run"):
+            self.fetcher.stop_run()  # wakes a lane waiting out a site's pace; nothing more is sent
 
     def status(self) -> dict[str, LaneStatus]:
         with self._lock:
@@ -200,7 +202,19 @@ class LiveCollector:
             for route in routes:
                 if route in finished or self._stop.is_set():
                     continue
-                job_id = self._job_for(route)
+                try:
+                    job_id = self._job_for(route)
+                    if job_id not in (None, BLOCKED):
+                        outcome, detail = self._step(route, job_id)
+                except sqlite3.OperationalError as error:
+                    if "locked" not in str(error):
+                        raise
+                    # Another task (Check all, a backup) holds the library past the 30 s
+                    # timeout. Nothing was saved from this step; try again shortly.
+                    self._set(lane, "waiting", "Waiting for another task in the app to finish.")
+                    self._stop.wait(self.idle_wait)
+                    progressed = True
+                    continue
                 if job_id is BLOCKED:
                     finished[route] = self._refusal(route)
                     self._discovery_finished(route)
@@ -210,7 +224,6 @@ class LiveCollector:
                         finished[route] = ""
                         self._discovery_finished(route)
                     continue
-                outcome, detail = self._step(route, job_id)
                 progressed = progressed or outcome not in ("not_runnable", "retry_wait")
                 if outcome in ("complete",):
                     if route[1] != "article-pages":
@@ -219,7 +232,7 @@ class LiveCollector:
                 elif outcome in ("restricted", "failed", "paused"):
                     finished[route] = detail or outcome
                     self._discovery_finished(route)
-                if outcome not in ("not_runnable",):
+                if outcome not in ("not_runnable", "discarded"):
                     self._set(lane, "running", step=True)
             if all(route in finished for route in routes):
                 break

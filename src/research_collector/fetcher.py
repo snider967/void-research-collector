@@ -34,7 +34,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import __version__
-from .adapters import AdapterError
+from .adapters import AdapterError, RunStopped
 
 PRODUCT = "ResearchCollector"
 USER_AGENT = f"{PRODUCT}/{__version__} (private academic research tool; one request at a time; obeys robots.txt)"
@@ -160,12 +160,13 @@ class _Scoped:
 
 
 class PoliteFetcher:
-    def __init__(self, hosts, *, transport: Transport = urllib_transport, clock=time.monotonic, sleep=time.sleep,
+    def __init__(self, hosts, *, transport: Transport = urllib_transport, clock=time.monotonic, sleep=None,
                  min_delay: float = MIN_DELAY, max_bytes: int = MAX_BYTES, timeout: float = TIMEOUT_SECONDS) -> None:
         self.hosts = frozenset(hosts)
         self.transport = transport
         self.clock = clock
-        self.sleep = sleep
+        self._stopped = threading.Event()
+        self.sleep = sleep or self._stopped.wait  # Stop wakes a pacing wait at once
         self.min_delay = min_delay
         self.max_bytes = max_bytes
         self.timeout = timeout
@@ -176,6 +177,11 @@ class PoliteFetcher:
         """A new run reads every site's robots.txt again and forgets earlier slow-downs and refusals."""
         with self._guard:
             self._sites.clear()
+            self._stopped.clear()
+
+    def stop_run(self) -> None:
+        """Stop pressed: nothing more is sent this run. A request already on its way still finishes."""
+        self._stopped.set()
 
     def for_hosts(self, hosts) -> _Scoped:
         return _Scoped(self, hosts)
@@ -248,8 +254,10 @@ class PoliteFetcher:
         delay *= site.slowdown
         if site.last_request is not None:
             wait = site.last_request + delay - self.clock()
-            if wait > 0:
+            if wait > 0 and not self._stopped.is_set():
                 self.sleep(wait)
+        if self._stopped.is_set():
+            raise RunStopped()
         headers = {"User-Agent": USER_AGENT, "Accept": accept, "Accept-Language": "en-CA,en;q=0.8"}
         try:
             response = self.transport(url, headers, self.timeout)

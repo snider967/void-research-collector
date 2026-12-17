@@ -272,5 +272,43 @@ class FetcherTest(unittest.TestCase):
         self.assertEqual(caught.exception.error_class, "invalid_data")
 
 
+class StopTest(unittest.TestCase):
+    """Stop must not wait out the pacing: a request that has not been sent yet is never sent."""
+
+    def test_stop_wakes_a_paced_wait_and_nothing_more_is_sent(self):
+        import threading
+        import time
+        from research_collector.adapters import RunStopped
+        site = FakeSite({"https://news.example/a": ok(b"a")})
+        polite = PoliteFetcher({"news.example"}, transport=site.transport, min_delay=5.0)
+        outcome = []
+
+        def fetch():
+            try:
+                polite.get("https://news.example/a")  # robots.txt now, then 5 s of pacing before the page
+            except RunStopped as error:
+                outcome.append(error)
+        worker = threading.Thread(target=fetch)
+        started = time.monotonic()
+        worker.start()
+        time.sleep(0.3)
+        polite.stop_run()
+        worker.join(5)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(len(outcome), 1)
+        self.assertEqual([url for _, url, _ in site.requests], ["https://news.example/robots.txt"])
+
+    def test_a_stopped_fetcher_sends_nothing_until_the_next_run(self):
+        from research_collector.adapters import RunStopped
+        site = FakeSite({"https://news.example/a": ok(b"a")})
+        polite = fetcher(site)
+        polite.stop_run()
+        with self.assertRaises(RunStopped):
+            polite.get("https://news.example/a")
+        self.assertEqual(site.requests, [])
+        polite.start_run()
+        self.assertEqual(polite.get("https://news.example/a"), b"a")
+
+
 if __name__ == "__main__":
     unittest.main()

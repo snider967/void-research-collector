@@ -150,6 +150,70 @@ class LaneTest(unittest.TestCase):
         with closing(connect(self.database)) as connection:
             self.assertEqual(connection.execute("SELECT state FROM collection_jobs").fetchone()[0], "paused")
 
+    def test_stop_while_waiting_for_a_site_pauses_the_job_without_an_error(self):
+        from research_collector.adapters import RunStopped
+        set_live_route(self.database, "ctv", "sitemap", True)
+        collector = self.collector(pages=((NB,),) * 5)
+
+        class StoppedMidWait(Discovery):
+            def discover(inner, checkpoint):
+                collector.stop()  # what the fetcher raises when Stop wakes its pacing wait
+                raise RunStopped()
+        collector.adapter_factory = lambda source, key, window: StoppedMidWait([], self.log)
+        collector.run_lane("ctv")
+        self.assertEqual(collector.status()["ctv"].state, "stopped by you")
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT state, attempts, error_class FROM collection_jobs").fetchone(),
+                             ("paused", 0, None))
+        self.assertFalse((self.database.parent / "logs" / "errors.log").exists())
+
+    def test_stop_before_a_download_is_sent_leaves_the_article_waiting(self):
+        from research_collector.adapters import RunStopped
+        set_live_route(self.database, "ctv", "sitemap", True)
+        set_live_route(self.database, "ctv", "article-pages", True)
+        collector = self.collector()
+
+        class StoppedMidWait(Retrieval):
+            def retrieve(inner, url):
+                collector.stop()
+                raise RunStopped()
+        factory = collector.adapter_factory
+        collector.adapter_factory = lambda s, k, w: StoppedMidWait(self.log) if k == "article-pages" else factory(s, k, w)
+        collector.run_lane("ctv")
+        self.assertEqual(collector.status()["ctv"].state, "stopped by you")
+        with closing(connect(self.database)) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT j.state, j.attempts, j.error_class FROM collection_jobs j JOIN routes r ON r.id = j.route_id "
+                "WHERE r.route_key = 'article-pages'").fetchone(), ("paused", 0, None))
+            states = {state for (state,) in connection.execute("SELECT retrieval_state FROM articles")}
+            self.assertTrue(states and states <= {"discovered", "metadata_available"}, states)
+
+    def test_stop_also_stops_the_fetcher(self):
+        from research_collector.adapters import RunStopped
+        from research_collector.fetcher import PoliteFetcher
+        polite = PoliteFetcher({"www.ctvnews.ca"}, transport=lambda *a: self.fail("nothing may be sent"))
+        collector = LiveCollector(self.database, fetcher=polite, idle_wait=0)
+        collector.stop()
+        with self.assertRaises(RunStopped):
+            polite.get("https://www.ctvnews.ca/x/")
+
+    def test_a_busy_library_makes_the_lane_wait_instead_of_stopping(self):
+        import sqlite3
+        set_live_route(self.database, "ctv", "sitemap", True)
+        collector = self.collector(pages=((NB,),) * 3)
+        original, calls = collector._step, []
+
+        def busy_once(*args):
+            calls.append(args)
+            if len(calls) == 2:  # "Check all" on thousands of new articles holds the library past the 30 s timeout
+                raise sqlite3.OperationalError("database is locked")
+            return original(*args)
+        collector._step = busy_once
+        collector.run_lane("ctv")
+        self.assertEqual(collector.status()["ctv"].state, "finished")
+        self.assertEqual([entry for entry in self.log if entry[0] == "discover"],
+                         [("discover", 0), ("discover", 1), ("discover", 2)])
+
 
 if __name__ == "__main__":
     unittest.main()
