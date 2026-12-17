@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from http import HTTPStatus
 import io
 import re
+import unittest
 from unittest.mock import Mock, patch
 import zipfile
 
@@ -465,3 +466,10 @@ class AccessibilitySmokeTest(PageTest):
         for kind in ("radio", "checkbox", "file"):
             self.assertIn(f"input[type={kind}]", rule.group(1))
         self.assertGreater(STYLE.index(rule.group(0)), STYLE.index("input:focus,select:focus,textarea:focus{outline:none"))
+
+
+class MonthsLabelTest(unittest.TestCase):
+    def test_one_month_is_singular(self):
+        from research_collector.web import months_progress
+        self.assertEqual(months_progress({"pass_complete": 47, "not_run": 1}),
+                         "Not run: 1 month; Pass complete: 47 months")

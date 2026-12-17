@@ -122,6 +122,12 @@ def same_token(value: str, token: str) -> bool:
     return value.isascii() and compare_digest(value, token)
 
 
+def months_progress(months: dict[str, int]) -> str:
+    """Study months searched by one route, by status: "Not run: 1 month; Pass complete: 47 months"."""
+    return "; ".join(f"{STATUS_LABELS[status]}: {count} month{'' if count == 1 else 's'}"
+                     for status, count in sorted(months.items()))
+
+
 class FoundationServer(HTTPServer):
     def __init__(self, database: Path) -> None:
         self.database = database
@@ -864,8 +870,7 @@ class FoundationHandler(BaseHTTPRequestHandler):
                 permission = PERMISSION_LABELS["denied"] if "denied" in values else PERMISSION_LABELS["unknown"]
             months = coverage.get((slug, key))
             progress = (
-                "; ".join(f"{STATUS_LABELS[status]}: {count} months" for status, count in sorted(months.items()))
-                if months else ("Sample only, not counted" if slug == "synthetic" else "Not a discovery route")
+                months_progress(months) if months else ("Sample only, not counted" if slug == "synthetic" else "Not a discovery route")
             )
             rows.append(
                 f"<tr><td>{escape(name)}</td><td>{escape(description)}</td>"
